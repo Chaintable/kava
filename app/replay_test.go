@@ -513,6 +513,11 @@ func TestReplayMainnetUpgradeParentHash(t *testing.T) {
 		})
 	}
 	header := common.FromHex("A94CAC8D7EDABF2DE562FD29325EC288D010553D663ED9851AFA16A08801772B")
+	duplicate := ci
+	duplicate.StoreInfos = append([]storetypes.StoreInfo{{Name: "acc", CommitId: storetypes.CommitID{Hash: []byte("uncommitted")}}}, ci.StoreInfos...)
+	require.Equal(t, ci.Hash(), duplicate.Hash())
+	require.False(t, matchesReplayCommit(&duplicate, header))
+	require.False(t, matchesReplayCommit(&duplicate, duplicate.Hash()))
 	require.NotEqual(t, header, ci.Hash())
 	require.True(t, matchesReplayCommit(&ci, header))
 	for _, si := range ci.StoreInfos {

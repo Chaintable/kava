@@ -203,16 +203,21 @@ func archiveCommitInfo(db dbm.DB, height int64, appHash []byte) (*storetypes.Com
 // against the header using the original store set at this one boundary.
 func matchesReplayCommit(info *storetypes.CommitInfo, want []byte) bool {
 	const legacyCapabilityStore = "mem_capability"
+	// CommitInfo.Hash reduces entries to a map. Ambiguous entries cannot
+	// authenticate the particular store ID selected for the physical tree.
+	names := make(map[string]struct{}, len(info.StoreInfos))
+	for _, store := range info.StoreInfos {
+		if _, duplicate := names[store.Name]; duplicate {
+			return false
+		}
+		names[store.Name] = struct{}{}
+	}
 	if bytes.Equal(info.Hash(), want) {
 		return true
 	}
-	if info.Version != ReplayFirstHeight-1 {
+	_, hasMemory := names[legacyCapabilityStore]
+	if info.Version != ReplayFirstHeight-1 || hasMemory {
 		return false
-	}
-	for _, store := range info.StoreInfos {
-		if store.Name == legacyCapabilityStore {
-			return false
-		}
 	}
 	original := *info
 	original.StoreInfos = append(slices.Clone(info.StoreInfos), storetypes.StoreInfo{Name: legacyCapabilityStore})
