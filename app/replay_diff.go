@@ -207,6 +207,10 @@ func openReplayTree(db dbm.DB, name string) *iavl.MutableTree {
 }
 
 func readStoreChanges(db dbm.DB, name string, height int64, parent, current storetypes.CommitID, c *replayChanges) error {
+	return walkStoreChanges(db, name, height, parent, current, func(pair *iavl.KVPair) error { return c.collect(name, pair) })
+}
+
+func walkStoreChanges(db dbm.DB, name string, height int64, parent, current storetypes.CommitID, visit func(*iavl.KVPair) error) error {
 	tree := openReplayTree(db, name)
 	defer tree.Close()
 	for i, id := range []storetypes.CommitID{parent, current} {
@@ -231,7 +235,7 @@ func readStoreChanges(db dbm.DB, name string, height int64, parent, current stor
 		}
 		seen = true
 		for _, pair := range changes.Pairs {
-			if err := c.collect(name, pair); err != nil {
+			if err := visit(pair); err != nil {
 				return err
 			}
 		}

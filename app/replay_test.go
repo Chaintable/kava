@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -302,6 +304,56 @@ func TestReplayArchive(t *testing.T) {
 		require.Equal(t, common.BytesToHash(block.AppHash), d.Hash)
 		return v.BlockFile, &d
 	}
+	t.Run("concurrent segments", func(t *testing.T) {
+		var group sync.WaitGroup
+		for i, first := range []int64{empty.Height, mixed.Height} {
+			group.Add(1)
+			go func(i int, first int64) {
+				defer group.Done()
+				segment := ReplaySegment{ID: fmt.Sprint(i), Start: first, End: first + 2}
+				for h := first; h <= segment.End; h++ {
+					n := rpctypes.BlockNumber(h)
+					id := rpctypes.BlockNumberOrHash{BlockNumber: &n}
+					result, err := replay.ReplaySegment(context.Background(), id, segment)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					reference, err := replay.Replay(context.Background(), id)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					if !bytes.Equal(reference.StateDiff, result.StateDiff) || reference.ValidationHash != result.ValidationHash {
+						t.Errorf("different output at %d", h)
+						return
+					}
+				}
+			}(i, first)
+		}
+		group.Wait()
+	})
+	t.Run("segment retry and order", func(t *testing.T) {
+		ctx := context.Background()
+		segment := ReplaySegment{ID: "retry", Start: empty.Height, End: empty.Height + 2}
+		call := func(h int64) (*rpctypes.DebankOutPutJs, error) {
+			n := rpctypes.BlockNumber(h)
+			return replay.ReplaySegment(ctx, rpctypes.BlockNumberOrHash{BlockNumber: &n}, segment)
+		}
+		first, err := call(segment.Start)
+		require.NoError(t, err)
+		_, err = call(segment.End)
+		require.ErrorContains(t, err, "unexpected request")
+		retry, err := call(segment.Start)
+		require.NoError(t, err)
+		require.Equal(t, first.StateDiff, retry.StateDiff)
+		require.Equal(t, first.ValidationHash, retry.ValidationHash)
+		_, err = call(segment.Start + 1)
+		require.NoError(t, err)
+		_, err = call(segment.End)
+		require.NoError(t, err)
+		require.Empty(t, replay.sessions)
+	})
 	checkReplayArchiveFaults(t, replay, blockDB, stateDB, empty.Height, f.Address)
 	file, diff := at(empty)
 	require.Empty(t, file.Txs)
@@ -432,7 +484,7 @@ func TestReplayArchive(t *testing.T) {
 	bad.AppHash = bytes.Repeat([]byte{0xff}, 32)
 	next, err := tmtypes.HeaderFromProto(&bad)
 	require.NoError(t, err)
-	_, err = replay.execute(context.Background(), mixed, &empty.Header, &next, vals, cons.Block.MaxGas)
+	_, err = replay.execute(context.Background(), &replayLane{}, mixed, &empty.Header, &next, vals, cons.Block.MaxGas)
 	require.Error(t, err)
 }
 

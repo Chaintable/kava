@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"sync"
 
 	dbm "github.com/cometbft/cometbft-db"
 	abci "github.com/cometbft/cometbft/abci/types"
@@ -30,17 +31,19 @@ const (
 	replayLastHeight  int64 = 14136736 // last block before v0.28.0
 )
 
-// ReplayArchive serializes calls so consecutive heights can reuse their vesting
-// schedule. Each block gets a fresh app and an isolated, bounded write overlay.
 type ReplayArchive struct {
-	blocks        *store.BlockStore
-	state         state.Store
-	db            dbm.DB
-	encoding      params.EncodingConfig
-	scratch       string
-	slot          chan struct{}
-	vesting       vestingSchedule
-	vestingParent common.Hash
+	blocks     *store.BlockStore
+	state      state.Store
+	db         dbm.DB
+	encoding   params.EncodingConfig
+	scratch    string
+	serialMu   sync.Mutex
+	serial     replayLane
+	workers    chan struct{}
+	sessionsMu sync.Mutex
+	sessions   map[string]*replaySession
+	seeds      vestingSnapshots
+	openScanDB func() (dbm.DB, error)
 }
 
 func NewReplayArchive(blockDB, stateDB, appDB dbm.DB, scratch string, encoding params.EncodingConfig) *ReplayArchive {
@@ -50,7 +53,8 @@ func NewReplayArchive(blockDB, stateDB, appDB dbm.DB, scratch string, encoding p
 		db:       appDB,
 		encoding: encoding,
 		scratch:  scratch,
-		slot:     make(chan struct{}, 1),
+		workers:  make(chan struct{}, 48),
+		sessions: make(map[string]*replaySession),
 	}
 }
 
@@ -61,15 +65,34 @@ func (r *ReplayArchive) LastHeight() int64 {
 
 func (r *ReplayArchive) Replay(ctx context.Context, id rpctypes.BlockNumberOrHash) (out *rpctypes.DebankOutPutJs, err error) {
 	select {
-	case r.slot <- struct{}{}:
-		defer func() { <-r.slot }()
+	case r.workers <- struct{}{}:
+		defer func() { <-r.workers }()
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+	// A sequential caller keeps a hot App; simultaneous single-height RPCs
+	// may proceed independently against authenticated archive parents.
+	r.serialMu.Lock()
+	lane := r.serial
+	r.serial = replayLane{}
+	r.serialMu.Unlock()
+	out, err = r.replay(ctx, id, &lane)
+	if err == nil {
+		r.serialMu.Lock()
+		r.serial = lane
+		r.serialMu.Unlock()
+	}
+	return out, err
+}
+
+func (r *ReplayArchive) replay(ctx context.Context, id rpctypes.BlockNumberOrHash, lane *replayLane) (out *rpctypes.DebankOutPutJs, err error) {
 	// IAVL and several SDK database readers report corrupt/pruned data by panicking.
 	defer func() {
 		if p := recover(); p != nil {
 			out, err = nil, fmt.Errorf("Kava replay: %v", p)
+		}
+		if err != nil {
+			*lane = replayLane{}
 		}
 	}()
 	var height int64
@@ -110,10 +133,10 @@ func (r *ReplayArchive) Replay(ctx context.Context, id rpctypes.BlockNumberOrHas
 	if !bytes.Equal(cons.Hash(), block.ConsensusHash) {
 		return nil, fmt.Errorf("consensus parameters mismatch at %d", height)
 	}
-	return r.execute(ctx, block, &parent.Header, &next.Header, vals, cons.Block.MaxGas)
+	return r.execute(ctx, lane, block, &parent.Header, &next.Header, vals, cons.Block.MaxGas)
 }
 
-func (r *ReplayArchive) execute(ctx context.Context, block *tmtypes.Block, parent, next *tmtypes.Header, vals *tmtypes.ValidatorSet, gasLimit int64) (*rpctypes.DebankOutPutJs, error) {
+func (r *ReplayArchive) execute(ctx context.Context, lane *replayLane, block *tmtypes.Block, parent, next *tmtypes.Header, vals *tmtypes.ValidatorSet, gasLimit int64) (*rpctypes.DebankOutPutJs, error) {
 	h := block.Height
 	if block.ChainID != ReplayChainID || parent.ChainID != block.ChainID || next.ChainID != block.ChainID ||
 		parent.Height != h-1 || next.Height != h+1 || !bytes.Equal(block.LastBlockID.Hash, parent.Hash()) ||
@@ -138,18 +161,23 @@ func (r *ReplayArchive) execute(ctx context.Context, block *tmtypes.Block, paren
 		votes[i] = abci.VoteInfo{Validator: tmtypes.TM2PB.Validator(v), SignedLastBlock: !sig.Absent()}
 	}
 
-	opts := DefaultOptions
-	opts.SkipLoadLatest = true
-	messages := new(replayMsgServer)
-	opts.replayMessages = messages
-	a := NewApp(log.NewNopLogger(), newOverlayDB(r.db), r.scratch, nil, r.encoding, opts,
-		baseapp.SetChainID(block.ChainID), baseapp.SetIAVLDisableFastNode(true), baseapp.SetIAVLCacheSize(128),
-		baseapp.SetPruning(pruning.NewPruningOptions(pruning.PruningNothing)))
-	if messages.MsgServer == nil {
-		return nil, fmt.Errorf("EVM message service was not registered")
-	}
-	if err := a.LoadHeight(h - 1); err != nil {
-		return nil, fmt.Errorf("open parent %d: %w", h-1, err)
+	consecutive := lane.parent == common.BytesToHash(parent.Hash())
+	a, messages := lane.app, lane.messages
+	if !consecutive || a == nil || lane.count >= 16 {
+		lane.count = 0
+		opts := DefaultOptions
+		opts.SkipLoadLatest = true
+		messages = new(replayMsgServer)
+		opts.replayMessages = messages
+		a = NewApp(log.NewNopLogger(), newOverlayDB(r.db), r.scratch, nil, r.encoding, opts,
+			baseapp.SetChainID(block.ChainID), baseapp.SetIAVLDisableFastNode(true), baseapp.SetIAVLCacheSize(128),
+			baseapp.SetPruning(pruning.NewPruningOptions(pruning.PruningNothing)))
+		if messages.MsgServer == nil {
+			return nil, fmt.Errorf("EVM message service was not registered")
+		}
+		if err := a.LoadHeight(h - 1); err != nil {
+			return nil, fmt.Errorf("open parent %d: %w", h-1, err)
+		}
 	}
 	if id := a.LastCommitID(); id.Version != h-1 || !bytes.Equal(id.Hash, block.AppHash) {
 		return nil, fmt.Errorf("parent AppHash mismatch at %d", h)
@@ -159,10 +187,10 @@ func (r *ReplayArchive) execute(ctx context.Context, block *tmtypes.Block, paren
 		return nil, err
 	}
 	before := sdk.NewContext(beforeStore, *parent.ToProto(), false, a.Logger())
-	schedule := r.vesting
-	if schedule == nil || r.vestingParent != common.BytesToHash(parent.Hash()) {
+	schedule := lane.schedule
+	if schedule == nil || !consecutive {
 		id := a.CommitMultiStore().GetCommitKVStore(a.keys[authtypes.StoreKey]).LastCommitID()
-		schedule, err = a.seedVesting(ctx, r.db, id, parent.Time.Unix())
+		schedule, err = r.vestingAt(ctx, a, id, parent.Time.Unix())
 		if err != nil {
 			return nil, fmt.Errorf("seed vesting at %d: %w", h-1, err)
 		}
@@ -204,7 +232,6 @@ func (r *ReplayArchive) execute(ctx context.Context, block *tmtypes.Block, paren
 		return nil, fmt.Errorf("blockfile %d: %w", h, err)
 	}
 	// Only publish the updated schedule after the complete output is ready.
-	r.vesting = nil
 	diff, err := a.replayStateDiff(ctx, r.db, before, after, next.AppHash, schedule, file)
 	if err != nil {
 		return nil, fmt.Errorf("state diff %d: %w", h, err)
@@ -219,6 +246,6 @@ func (r *ReplayArchive) execute(ctx context.Context, block *tmtypes.Block, paren
 		StateDiff:      wire,
 		ValidationHash: file.Validation().ValidationHash,
 	}
-	r.vesting, r.vestingParent = schedule, common.BytesToHash(block.Hash())
+	*lane = replayLane{app: a, messages: messages, schedule: schedule, parent: common.BytesToHash(block.Hash()), count: lane.count + 1}
 	return out, nil
 }

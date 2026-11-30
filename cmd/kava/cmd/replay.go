@@ -44,6 +44,15 @@ func withReplayArchive(cmd *cobra.Command, encoding params.EncodingConfig, run f
 			err = errors.Join(err, db.Close())
 		}
 	}()
+	blockMiB, err := cmd.Flags().GetUint32("replay-block-cache-mib")
+	if err != nil {
+		return err
+	}
+	nodeMiB, err := cmd.Flags().GetInt("replay-node-cache-mib")
+	if err != nil {
+		return err
+	}
+	var openScanDB func() (dbm.DB, error)
 	dir := filepath.Join(home, "data")
 	for _, name := range []string{"blockstore", "state", "application"} {
 		path := filepath.Join(dir, name+".db")
@@ -56,7 +65,10 @@ func withReplayArchive(cmd *cobra.Command, encoding params.EncodingConfig, run f
 		}
 		var db dbm.DB
 		if len(options) > 0 {
-			db, err = openReplayRocksDB(path)
+			db, err = openReplayRocksDB(path, uint64(blockMiB)<<20, true)
+			if name == "application" {
+				openScanDB = func() (dbm.DB, error) { return openReplayRocksDB(path, 0, false) }
+			}
 		} else {
 			db, err = dbm.NewGoLevelDBWithOpts(name, dir, &opt.Options{ReadOnly: true, ErrorIfMissing: true})
 		}
@@ -65,12 +77,28 @@ func withReplayArchive(cmd *cobra.Command, encoding params.EncodingConfig, run f
 		}
 		databases = append(databases, db)
 	}
-	archive := app.NewReplayArchive(databases[0], databases[1], databases[2], scratch, encoding)
+	appDB := databases[2]
+	if nodeMiB != 0 {
+		nodes, err := newReplayNodeCache(appDB, nodeMiB)
+		if err != nil {
+			return err
+		}
+		defer nodes.cache.Reset()
+		appDB = nodes
+	}
+	archive := app.NewReplayArchive(databases[0], databases[1], appDB, scratch, encoding)
+	archive.SetVestingScanSource(openScanDB)
 	return run(archive)
 }
 
+func replayCacheFlags(cmd *cobra.Command) *cobra.Command {
+	cmd.Flags().Uint32("replay-block-cache-mib", 12288, "RocksDB block cache for the read-only application database in MiB (0 uses the library default)")
+	cmd.Flags().Int("replay-node-cache-mib", 8192, "Shared encoded IAVL node cache in MiB (0 disables it)")
+	return cmd
+}
+
 func newReplayCmd(encoding params.EncodingConfig) *cobra.Command {
-	return &cobra.Command{
+	return replayCacheFlags(&cobra.Command{
 		Use:               "replay-block HEIGHT [END]",
 		Short:             "Replay an inclusive range from a stopped Kava v0.27 archive, emitting one writer result per line",
 		Args:              cobra.RangeArgs(1, 2),
@@ -108,13 +136,17 @@ func newReplayCmd(encoding params.EncodingConfig) *cobra.Command {
 				return nil
 			})
 		},
-	}
+	})
 }
 
 type replayTraceAPI struct{ archive *app.ReplayArchive }
 
 func (s replayTraceAPI) DebankBlock(ctx context.Context, height rpctypes.BlockNumberOrHash) (*rpctypes.DebankOutPutJs, error) {
 	return s.archive.Replay(ctx, height)
+}
+
+func (s replayTraceAPI) DebankBlockSegment(ctx context.Context, height rpctypes.BlockNumberOrHash, segment app.ReplaySegment) (*rpctypes.DebankOutPutJs, error) {
+	return s.archive.ReplaySegment(ctx, height, segment)
 }
 
 type replayEthAPI struct{ archive *app.ReplayArchive }
@@ -163,5 +195,5 @@ func newReplayServeCmd(encoding params.EncodingConfig) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:8545", "HTTP JSON-RPC listen address")
-	return cmd
+	return replayCacheFlags(cmd)
 }
