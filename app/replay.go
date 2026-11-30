@@ -14,6 +14,7 @@ import (
 	"github.com/cometbft/cometbft/store"
 	tmtypes "github.com/cometbft/cometbft/types"
 	"github.com/cosmos/cosmos-sdk/baseapp"
+	sdkstore "github.com/cosmos/cosmos-sdk/store"
 	pruning "github.com/cosmos/cosmos-sdk/store/pruning/types"
 	"github.com/cosmos/cosmos-sdk/store/rootmulti"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -171,6 +172,7 @@ func (r *ReplayArchive) execute(ctx context.Context, lane *replayLane, block *tm
 		opts.replayMessages = messages
 		a = NewApp(log.NewNopLogger(), newOverlayDB(r.db), r.scratch, nil, r.encoding, opts,
 			baseapp.SetChainID(block.ChainID), baseapp.SetIAVLDisableFastNode(true), baseapp.SetIAVLCacheSize(128),
+			baseapp.SetInterBlockCache(sdkstore.NewCommitKVStoreCacheManager()),
 			baseapp.SetPruning(pruning.NewPruningOptions(pruning.PruningNothing)))
 		if messages.MsgServer == nil {
 			return nil, fmt.Errorf("EVM message service was not registered")
