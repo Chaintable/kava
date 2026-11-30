@@ -226,6 +226,11 @@ func walkStoreChanges(db dbm.DB, name string, height int64, parent, current stor
 			return fmt.Errorf("%s root hash mismatch at %d", name, version)
 		}
 	}
+	// Identical authenticated roots contain identical KV pairs. Time-based
+	// vesting updates are handled independently of this tree traversal.
+	if bytes.Equal(parent.Hash, current.Hash) {
+		return nil
+	}
 	// This Kava fork takes an inclusive end and silently clamps missing
 	// versions. Require both adjacent roots above and exactly the H callback.
 	seen := false

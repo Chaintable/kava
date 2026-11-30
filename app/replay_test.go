@@ -304,6 +304,24 @@ func TestReplayArchive(t *testing.T) {
 		require.Equal(t, common.BytesToHash(block.AppHash), d.Hash)
 		return v.BlockFile, &d
 	}
+	t.Run("archive projection matches full execution", func(t *testing.T) {
+		require.True(t, replay.archiveOnlyBlock(empty))
+		require.True(t, replay.archiveOnlyBlock(native))
+		require.True(t, replay.archiveOnlyBlock(failed))
+		require.False(t, replay.archiveOnlyBlock(mixed))
+		require.False(t, replay.archiveOnlyBlock(&tmtypes.Block{Data: tmtypes.Data{Txs: tmtypes.Txs{tmtypes.Tx{0xff}}}}))
+		segment := ReplaySegment{ID: "archive-equivalence", Start: empty.Height, End: deployments.Height}
+		for h := segment.Start; h <= segment.End; h++ {
+			n := rpctypes.BlockNumber(h)
+			id := rpctypes.BlockNumberOrHash{BlockNumber: &n}
+			want, err := replay.Replay(context.Background(), id)
+			require.NoError(t, err)
+			got, err := replay.ReplaySegment(context.Background(), id, segment)
+			require.NoError(t, err)
+			got.BlockFile.Block.ProcessStartTimestamp = want.BlockFile.Block.ProcessStartTimestamp
+			require.Equal(t, want, got, "height %d", h)
+		}
+	})
 	t.Run("concurrent segments", func(t *testing.T) {
 		var group sync.WaitGroup
 		for i, first := range []int64{empty.Height, mixed.Height} {
@@ -484,7 +502,7 @@ func TestReplayArchive(t *testing.T) {
 	bad.AppHash = bytes.Repeat([]byte{0xff}, 32)
 	next, err := tmtypes.HeaderFromProto(&bad)
 	require.NoError(t, err)
-	_, err = replay.execute(context.Background(), &replayLane{}, mixed, &empty.Header, &next, vals, cons.Block.MaxGas)
+	_, err = replay.execute(context.Background(), &replayLane{}, mixed, &empty.Header, &next, vals, cons.Block.MaxGas, false)
 	require.Error(t, err)
 }
 

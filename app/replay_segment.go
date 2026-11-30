@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	tmtypes "github.com/cometbft/cometbft/types"
 	"github.com/ethereum/go-ethereum/common"
 	rpctypes "github.com/evmos/ethermint/rpc/types"
 )
@@ -17,11 +18,13 @@ type ReplaySegment struct {
 }
 
 type replayLane struct {
-	app      *App
-	messages *replayMsgServer
-	schedule vestingSchedule
-	parent   common.Hash
-	count    int
+	app        *App
+	messages   *replayMsgServer
+	schedule   vestingSchedule
+	parent     common.Hash
+	count      int
+	header     *tmtypes.Header
+	validators *tmtypes.ValidatorSet
 }
 
 type replaySession struct {
@@ -50,7 +53,7 @@ func (r *ReplayArchive) ReplaySegment(ctx context.Context, id rpctypes.BlockNumb
 	if err != nil {
 		return nil, err
 	}
-	out, err := r.replay(ctx, id, &session.lane)
+	out, err := r.replay(ctx, id, &session.lane, true)
 	r.sessionsMu.Lock()
 	session.busy = false
 	session.used = time.Now()
