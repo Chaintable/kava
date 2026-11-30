@@ -252,11 +252,15 @@ func walkStoreChanges(db dbm.DB, name string, height int64, parent, current stor
 	return err
 }
 
-func (a *App) replayAccount(ctx sdk.Context, addr common.Address) (dtypes.NewAccount, bool, error) {
+func (a *App) validateReplayDenom(ctx sdk.Context) error {
 	// Ethermint reads the EVM denomination from this version of the store.
 	if denom := a.evmKeeper.GetParams(ctx).EvmDenom; denom != utilkeeper.EvmDenom {
-		return dtypes.NewAccount{}, false, fmt.Errorf("EVM balance denomination at %d is %q, want %q", ctx.BlockHeight(), denom, utilkeeper.EvmDenom)
+		return fmt.Errorf("EVM balance denomination at %d is %q, want %q", ctx.BlockHeight(), denom, utilkeeper.EvmDenom)
 	}
+	return nil
+}
+
+func (a *App) replayAccount(ctx sdk.Context, addr common.Address) (dtypes.NewAccount, bool, error) {
 	// SDK SpendableCoins zeros all denominations if any lock is underfunded.
 	// Point reads of the contributing denoms propagate a missing IAVL child.
 	address := sdk.AccAddress(addr.Bytes())
@@ -317,6 +321,13 @@ func (a *App) replayStateDiff(ctx context.Context, db dbm.DB, before, after sdk.
 	contracts := map[string]struct{}{}
 	for _, addr := range file.StorageContracts {
 		contracts[addr] = struct{}{}
+	}
+	if len(c.addresses) > 0 {
+		for _, version := range []sdk.Context{before, after} {
+			if err := a.validateReplayDenom(version); err != nil {
+				return nil, err
+			}
+		}
 	}
 	for addr := range c.addresses {
 		if err := ctx.Err(); err != nil {

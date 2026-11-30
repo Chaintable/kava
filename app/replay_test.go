@@ -187,7 +187,7 @@ func TestReplayArchive(t *testing.T) {
 			params := canonical.evmKeeper.GetParams(ctx)
 			params.EvmDenom = denom
 			ctx.KVStore(canonical.keys[evmtypes.StoreKey]).Set(evmtypes.KeyPrefixParams, canonical.appCodec.MustMarshal(&params))
-			_, _, err := canonical.replayAccount(ctx, f.Address)
+			err := canonical.validateReplayDenom(ctx)
 			require.ErrorContains(t, err, "EVM balance denomination")
 		}
 	})
