@@ -44,6 +44,21 @@ git clone --recurse-submodules https://github.com/Kava-Labs/kava.git
 
 Or, if you have already cloned the repo: `git submodule update --init`
 
+## Historical block replay
+
+This build targets Kava mainnet heights 9,561,866 through 12,766,499. Use a stopped archive with the block store, ABCI state database and IAVL v1 application database under the node home's `data` directory. For RocksDB, build with `COSMOS_BUILD_OPTIONS=rocksdb make install`.
+
+```sh
+kava replay-block 9561866 9561867 --home /path/to/archive
+kava replay-serve --home /path/to/archive --listen 127.0.0.1:8545
+```
+
+The CLI writes one JSON result per block. The HTTP method `trace_debankBlock` accepts a height, block hash or `latest`. Both commands require the parent state, committed application state and ABCI responses at the requested height, and the successor header. At the v0.26 upgrade the replay initializes the three new stores and checks the parent against the v0.25 store set, including its zero-valued memory-store commitment.
+
+For parallel backfill, call `trace_debankBlockSegment` with a hex height and an object such as `{"id":"worker-1","start":9561866,"end":9561881}`. Use a distinct ID for each concurrent range and send heights in order within that range. Empty blocks and blocks containing only supported native messages can use authenticated archive state and recorded ABCI results. The upgrade block and blocks containing EVM or unknown messages use full execution. The regular RPC and CLI execute every block.
+
+The shared IAVL node cache and the RocksDB application block cache default to 8192 and 12288 MiB. Set `--replay-node-cache-mib` and `--replay-block-cache-mib` to size them for the host.
+
 ## Testnet
 
 For further information on joining the testnet, head over to the [testnet repo](https://github.com/Kava-Labs/kava-testnets).

@@ -31,6 +31,16 @@ const (
 	CDPLiquidationBlockInterval = int64(50)
 )
 
+func v26StoreUpgrades() storetypes.StoreUpgrades {
+	return storetypes.StoreUpgrades{
+		Added: []string{
+			crisistypes.ModuleName,
+			consensustypes.ModuleName,
+			packetforwardtypes.ModuleName,
+		},
+	}
+}
+
 // RegisterUpgradeHandlers registers the upgrade handlers for the app.
 func (app App) RegisterUpgradeHandlers() {
 	app.upgradeKeeper.SetUpgradeHandler(
@@ -51,13 +61,7 @@ func (app App) RegisterUpgradeHandlers() {
 		upgradeInfo.Name == UpgradeName_Testnet
 
 	if doUpgrade && !app.upgradeKeeper.IsSkipHeight(upgradeInfo.Height) {
-		storeUpgrades := storetypes.StoreUpgrades{
-			Added: []string{
-				crisistypes.ModuleName,
-				consensustypes.ModuleName,
-				packetforwardtypes.ModuleName,
-			},
-		}
+		storeUpgrades := v26StoreUpgrades()
 
 		// configure store loader that checks if version == upgradeHeight and applies store upgrades
 		app.SetStoreLoader(upgradetypes.UpgradeStoreLoader(upgradeInfo.Height, &storeUpgrades))
