@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"sort"
+	"sync"
 
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/aws/awserr"
@@ -25,7 +26,7 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/google/uuid"
-	lru "github.com/hashicorp/golang-lru"
+	"github.com/hashicorp/golang-lru/simplelru"
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/singleflight"
 )
@@ -41,10 +42,64 @@ type stage struct {
 	writer *rpc.Client
 	store  *s3.S3
 	bucket string
-	cache  *lru.Cache
+	cache  *rangeCache
 	group  singleflight.Group
 	slots  chan struct{}
 }
+
+// Compressed MinIO size is a poor predictor of retained RPC response memory.
+type cachedRows struct {
+	rows  []fields
+	bytes int
+}
+
+type rangeCache struct {
+	sync.Mutex
+	lru   *simplelru.LRU
+	bytes int
+	limit int
+}
+
+func newRangeCache(limit int) (*rangeCache, error) {
+	cache := &rangeCache{limit: limit}
+	lru, err := simplelru.NewLRU(128, func(_, value interface{}) { cache.bytes -= value.(cachedRows).bytes })
+	if err != nil {
+		return nil, err
+	}
+	cache.lru = lru
+	return cache, nil
+}
+
+func (c *rangeCache) get(start int) ([]fields, bool) {
+	c.Lock()
+	defer c.Unlock()
+	v, ok := c.lru.Get(start)
+	if !ok {
+		return nil, false
+	}
+	return v.(cachedRows).rows, true
+}
+
+func (c *rangeCache) add(start int, rows []fields) {
+	entry := cachedRows{rows: rows}
+	for _, row := range rows {
+		for _, v := range row {
+			entry.bytes += cap(v)
+		}
+	}
+	c.Lock()
+	defer c.Unlock()
+	c.lru.Remove(start)
+	if entry.bytes > c.limit {
+		return
+	}
+	for c.bytes+entry.bytes > c.limit {
+		c.lru.RemoveOldest()
+	}
+	c.bytes += entry.bytes
+	c.lru.Add(start, entry)
+}
+
 type identity struct {
 	Number     hexutil.Uint64
 	Hash       common.Hash
@@ -163,7 +218,7 @@ func (s *stage) block(ctx context.Context, h int) (fields, error) {
 	}
 	start := first + ((h-first)/chunk)*chunk
 	get := func() (interface{}, error) {
-		if rows, ok := s.cache.Get(start); ok {
+		if rows, ok := s.cache.get(start); ok {
 			return rows, nil
 		}
 		s.slots <- struct{}{}
@@ -188,7 +243,7 @@ func (s *stage) block(ctx context.Context, h int) (fields, error) {
 			}
 			rows[i] = row
 		}
-		s.cache.Add(start, rows)
+		s.cache.add(start, rows)
 		return rows, nil
 	}
 	result := s.group.DoChan(fmt.Sprint(start), get)
@@ -257,7 +312,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	cache, err := lru.New(128)
+	cache, err := newRangeCache(192 << 20)
 	if err != nil {
 		log.Fatal(err)
 	}

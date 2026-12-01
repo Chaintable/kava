@@ -30,3 +30,22 @@ func TestMergeStagedIdentityAndContracts(t *testing.T) {
 		require.Error(t, err)
 	}
 }
+
+func TestRangeCacheByteLimit(t *testing.T) {
+	c, err := newRangeCache(5)
+	require.NoError(t, err)
+	rows := func(size int) []fields { return []fields{{"value": make(json.RawMessage, size)}} }
+	c.add(1, rows(2))
+	c.add(2, rows(2))
+	_, ok := c.get(1)
+	require.True(t, ok)
+	c.add(3, rows(2))
+	_, ok = c.get(2)
+	require.False(t, ok)
+	c.add(3, rows(3))
+	require.Equal(t, 5, c.bytes)
+	c.add(4, rows(6))
+	_, ok = c.get(4)
+	require.False(t, ok)
+	require.Equal(t, 5, c.bytes)
+}
