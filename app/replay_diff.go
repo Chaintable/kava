@@ -239,6 +239,10 @@ func openReplayTree(db dbm.DB, name string) *iavl.MutableTree {
 }
 
 func readStoreChanges(db dbm.DB, name string, height int64, parent, current storetypes.CommitID, c *replayChanges) error {
+	return walkStoreChanges(db, name, height, parent, current, func(pair *iavl.KVPair) error { return c.collect(name, pair) })
+}
+
+func walkStoreChanges(db dbm.DB, name string, height int64, parent, current storetypes.CommitID, visit func(*iavl.KVPair) error) error {
 	tree := openReplayTree(db, name)
 	defer tree.Close()
 	for i, id := range []storetypes.CommitID{parent, current} {
@@ -254,6 +258,11 @@ func readStoreChanges(db dbm.DB, name string, height int64, parent, current stor
 			return fmt.Errorf("%s root hash mismatch at %d", name, version)
 		}
 	}
+	// Identical authenticated roots contain identical KV pairs. Time-based
+	// vesting updates are handled independently of this tree traversal.
+	if bytes.Equal(parent.Hash, current.Hash) {
+		return nil
+	}
 	// This Kava fork takes an inclusive end and silently clamps missing
 	// versions. Require both adjacent roots above and exactly the H callback.
 	seen := false
@@ -263,7 +272,7 @@ func readStoreChanges(db dbm.DB, name string, height int64, parent, current stor
 		}
 		seen = true
 		for _, pair := range changes.Pairs {
-			if err := c.collect(name, pair); err != nil {
+			if err := visit(pair); err != nil {
 				return err
 			}
 		}
@@ -275,11 +284,15 @@ func readStoreChanges(db dbm.DB, name string, height int64, parent, current stor
 	return err
 }
 
-func (a *App) replayAccount(ctx sdk.Context, addr common.Address) (dtypes.NewAccount, bool, error) {
+func (a *App) validateReplayDenom(ctx sdk.Context) error {
 	// Ethermint reads the EVM denomination from this version of the store.
 	if denom := a.evmKeeper.GetParams(ctx).EvmDenom; denom != utilkeeper.EvmDenom {
-		return dtypes.NewAccount{}, false, fmt.Errorf("EVM balance denomination at %d is %q, want %q", ctx.BlockHeight(), denom, utilkeeper.EvmDenom)
+		return fmt.Errorf("EVM balance denomination at %d is %q, want %q", ctx.BlockHeight(), denom, utilkeeper.EvmDenom)
 	}
+	return nil
+}
+
+func (a *App) replayAccount(ctx sdk.Context, addr common.Address) (dtypes.NewAccount, bool, error) {
 	// SDK SpendableCoins zeros all denominations if any lock is underfunded.
 	// Point reads of the contributing denoms propagate a missing IAVL child.
 	address := sdk.AccAddress(addr.Bytes())
@@ -336,6 +349,13 @@ func (a *App) replayStateDiff(ctx context.Context, db dbm.DB, before, after sdk.
 	contracts := map[string]struct{}{}
 	for _, addr := range file.StorageContracts {
 		contracts[addr] = struct{}{}
+	}
+	if len(c.addresses) > 0 {
+		for _, version := range []sdk.Context{before, after} {
+			if err := a.validateReplayDenom(version); err != nil {
+				return nil, err
+			}
+		}
 	}
 	for addr := range c.addresses {
 		if err := ctx.Err(); err != nil {
