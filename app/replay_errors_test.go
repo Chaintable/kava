@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"math/big"
@@ -17,6 +18,7 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
+	"github.com/cosmos/iavl"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/evmos/ethermint/debank/tracer"
 	dtypes "github.com/evmos/ethermint/debank/types"
@@ -171,4 +173,46 @@ func checkReplayMissingOOGTrace(t *testing.T, replay *ReplayArchive, block *tmty
 		return
 	}
 	t.Fatal("expected an executed EVM transaction rolled back by the block gas meter")
+}
+
+func TestReplayRelocatedPacketLeaf(t *testing.T) {
+	const store = "packetfowardmiddleware"
+	db := dbm.NewMemDB()
+	original := []byte(packetRootPrefix + "\x01")
+	relocated := []byte(packetRootPrefix + "\x00")
+	reader := checkedReplayDB{db}
+	value, err := reader.Get(original)
+	require.NoError(t, err)
+	require.Nil(t, value)
+	require.NoError(t, db.Set(relocated, []byte(packetFirstLeaf)))
+
+	// Verify the frozen leaf using IAVL and the mainnet H9,561,866 store
+	// commitment proven against H9,561,867's AppHash. Use the raw archive
+	// reader here so this check is independent of the compatibility lookup.
+	rootKey := func(height int64) []byte {
+		return append([]byte("s/k:"+store+"/s"), iavl.GetRootKey(height)...)
+	}
+	require.NoError(t, db.Set(rootKey(ReplayFirstHeight), append([]byte{'s'}, iavl.GetRootKey(1)...)))
+	tree := openReplayTree(db, store)
+	defer tree.Close()
+	initial, err := tree.GetImmutable(ReplayFirstHeight)
+	require.NoError(t, err)
+	require.Equal(t, "a4802765c29252d63291835953abd4cf8eb0ef060a08fe015fed79845d18d522", hex.EncodeToString(initial.Hash()))
+
+	value, err = reader.Get(original)
+	require.NoError(t, err)
+	require.Equal(t, []byte(packetFirstLeaf), value)
+	injected := io.ErrUnexpectedEOF
+	for _, faultKey := range [][]byte{original, relocated} {
+		fault := &replayFaultDB{DB: db, err: injected, match: func(k, _ []byte) bool { return bytes.Equal(k, faultKey) }}
+		_, err = (checkedReplayDB{fault}).Get(original)
+		require.ErrorIs(t, err, injected)
+	}
+	require.NoError(t, db.Set(relocated, []byte("corrupt")))
+	_, err = reader.Get(original)
+	require.ErrorContains(t, err, "invalid relocated")
+	require.NoError(t, db.Set(original, []byte("physical")))
+	value, err = reader.Get(original)
+	require.NoError(t, err)
+	require.Equal(t, []byte("physical"), value)
 }
