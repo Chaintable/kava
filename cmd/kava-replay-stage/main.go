@@ -215,6 +215,20 @@ func (s *stage) DebankBlockSegment(ctx context.Context, h hexutil.Uint64, seg st
 	return s.block(ctx, int(h))
 }
 
+// The publisher checks this RPC before opening its existing S3 checkpoint.
+type ethAPI struct{ writer *rpc.Client }
+
+func (api ethAPI) ChainId(ctx context.Context) (hexutil.Uint64, error) {
+	var id hexutil.Uint64
+	if err := api.writer.CallContext(ctx, &id, "eth_chainId"); err != nil {
+		return 0, err
+	}
+	if id != 2222 {
+		return 0, fmt.Errorf("unexpected Kava writer chain ID %d", id)
+	}
+	return id, nil
+}
+
 func main() {
 	listen := flag.String("listen", "127.0.0.1:39827", "merged RPC listen address")
 	writer := flag.String("writer", "http://127.0.0.1:39826", "Kava replay RPC")
@@ -249,6 +263,9 @@ func main() {
 	}
 	server := rpc.NewServer()
 	if err := server.RegisterName("trace", &stage{writer: client, store: store, bucket: *bucket, cache: cache, slots: make(chan struct{}, 24)}); err != nil {
+		log.Fatal(err)
+	}
+	if err := server.RegisterName("eth", ethAPI{writer: client}); err != nil {
 		log.Fatal(err)
 	}
 	log.Fatal(http.ListenAndServe(*listen, server))
