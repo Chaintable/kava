@@ -12,12 +12,15 @@ import (
 
 // ReplaySegment is the background-tracer range descriptor.
 type ReplaySegment struct {
-	ID    string `json:"id"`
-	Start int64  `json:"start"`
-	End   int64  `json:"end"`
+	Mode  ReplayMode `json:"mode,omitempty"`
+	ID    string     `json:"id"`
+	Start int64      `json:"start"`
+	End   int64      `json:"end"`
 }
 
 type replayLane struct {
+	mode       ReplayMode
+	end        int64
 	app        *App
 	messages   *replayMsgServer
 	schedule   vestingSchedule
@@ -36,7 +39,7 @@ type replaySession struct {
 }
 
 func (r *ReplayArchive) ReplaySegment(ctx context.Context, id rpctypes.BlockNumberOrHash, segment ReplaySegment) (*rpctypes.DebankOutPutJs, error) {
-	if segment.ID == "" || len(segment.ID) > 128 || segment.Start < ReplayFirstHeight || segment.End < segment.Start || segment.End > replayLastHeight || id.BlockNumber == nil || id.BlockHash != nil {
+	if !segment.Mode.valid() || segment.ID == "" || len(segment.ID) > 128 || segment.Start < ReplayFirstHeight || segment.End < segment.Start || segment.End > replayLastHeight || id.BlockNumber == nil || id.BlockHash != nil {
 		return nil, fmt.Errorf("invalid replay segment or height")
 	}
 	h := int64(*id.BlockNumber)
@@ -53,6 +56,7 @@ func (r *ReplayArchive) ReplaySegment(ctx context.Context, id rpctypes.BlockNumb
 	if err != nil {
 		return nil, err
 	}
+	session.lane.mode, session.lane.end = segment.Mode, segment.End
 	out, err := r.replay(ctx, id, &session.lane, true)
 	r.sessionsMu.Lock()
 	session.busy = false

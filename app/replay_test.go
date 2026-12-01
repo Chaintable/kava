@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -321,6 +322,23 @@ func TestReplayArchive(t *testing.T) {
 			require.NoError(t, err)
 			got.BlockFile.Block.ProcessStartTimestamp = want.BlockFile.Block.ProcessStartTimestamp
 			require.Equal(t, want, got, "height %d", h)
+			traceSeg, diffSeg := segment, segment
+			traceSeg.ID, traceSeg.Mode = "trace-only", OnlyBlockFile
+			diffSeg.ID, diffSeg.Mode = "diff-only", OnlyStateDiff
+			trace, err := replay.ReplaySegment(context.Background(), id, traceSeg)
+			require.NoError(t, err)
+			diff, err := replay.ReplaySegment(context.Background(), id, diffSeg)
+			require.NoError(t, err)
+			require.Empty(t, trace.StateDiff)
+			require.Equal(t, want.StateDiff, diff.StateDiff)
+			require.Equal(t, trace.Header.Hash, diff.Header.Hash)
+			require.Equal(t, trace.Header.StateRoot, diff.Header.StateRoot)
+			addresses := append(trace.BlockFile.StorageContracts, diff.BlockFile.StorageContracts...)
+			slices.Sort(addresses)
+			trace.BlockFile.StorageContracts = append([]string{}, slices.Compact(addresses)...)
+			trace.BlockFile.Block.ProcessStartTimestamp = want.BlockFile.Block.ProcessStartTimestamp
+			require.Equal(t, want.BlockFile, trace.BlockFile)
+			require.Equal(t, want.ValidationHash, trace.ValidationHash)
 		}
 	})
 	t.Run("concurrent segments", func(t *testing.T) {

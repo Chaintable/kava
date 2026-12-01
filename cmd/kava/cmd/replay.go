@@ -141,12 +141,32 @@ func newReplayCmd(encoding params.EncodingConfig) *cobra.Command {
 
 type replayTraceAPI struct{ archive *app.ReplayArchive }
 
-func (s replayTraceAPI) DebankBlock(ctx context.Context, height rpctypes.BlockNumberOrHash) (*rpctypes.DebankOutPutJs, error) {
-	return s.archive.Replay(ctx, height)
+func projection(out *rpctypes.DebankOutPutJs, mode app.ReplayMode, err error) (interface{}, error) {
+	if err != nil {
+		return nil, err
+	}
+	switch mode {
+	case app.OnlyBlockFile:
+		return map[string]interface{}{"mode": mode, "block_file": out.BlockFile, "header": out.Header, "validation_hash": out.ValidationHash}, nil
+	case app.OnlyStateDiff:
+		return map[string]interface{}{"mode": mode, "number": out.Header.Number, "hash": out.Header.Hash, "parent_hash": out.Header.ParentHash, "state_root": out.Header.StateRoot, "state_diff": out.StateDiff, "storage_contracts": out.BlockFile.StorageContracts}, nil
+	default:
+		return out, nil
+	}
 }
 
-func (s replayTraceAPI) DebankBlockSegment(ctx context.Context, height rpctypes.BlockNumberOrHash, segment app.ReplaySegment) (*rpctypes.DebankOutPutJs, error) {
-	return s.archive.ReplaySegment(ctx, height, segment)
+func (s replayTraceAPI) DebankBlock(ctx context.Context, height rpctypes.BlockNumberOrHash, mode *app.ReplayMode) (interface{}, error) {
+	var m app.ReplayMode
+	if mode != nil {
+		m = *mode
+	}
+	out, err := s.archive.ReplayMode(ctx, height, m)
+	return projection(out, m, err)
+}
+
+func (s replayTraceAPI) DebankBlockSegment(ctx context.Context, height rpctypes.BlockNumberOrHash, segment app.ReplaySegment) (interface{}, error) {
+	out, err := s.archive.ReplaySegment(ctx, height, segment)
+	return projection(out, segment.Mode, err)
 }
 
 type replayEthAPI struct{ archive *app.ReplayArchive }

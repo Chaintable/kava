@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math/big"
+	"sort"
 	"sync"
 
 	dbm "github.com/cometbft/cometbft-db"
@@ -20,7 +22,9 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/rlp"
+	dtypes "github.com/evmos/ethermint/debank/types"
 	rpctypes "github.com/evmos/ethermint/rpc/types"
 
 	"github.com/kava-labs/kava/app/params"
@@ -65,6 +69,24 @@ func (r *ReplayArchive) LastHeight() int64 {
 }
 
 func (r *ReplayArchive) Replay(ctx context.Context, id rpctypes.BlockNumberOrHash) (out *rpctypes.DebankOutPutJs, err error) {
+	return r.ReplayMode(ctx, id, "")
+}
+
+type ReplayMode string
+
+const (
+	OnlyBlockFile ReplayMode = "onlyblockfile"
+	OnlyStateDiff ReplayMode = "onlystatediff"
+)
+
+func (mode ReplayMode) valid() bool {
+	return mode == "" || mode == OnlyBlockFile || mode == OnlyStateDiff
+}
+
+func (r *ReplayArchive) ReplayMode(ctx context.Context, id rpctypes.BlockNumberOrHash, mode ReplayMode) (out *rpctypes.DebankOutPutJs, err error) {
+	if !mode.valid() {
+		return nil, fmt.Errorf("invalid replay mode %q", mode)
+	}
 	select {
 	case r.workers <- struct{}{}:
 		defer func() { <-r.workers }()
@@ -77,6 +99,9 @@ func (r *ReplayArchive) Replay(ctx context.Context, id rpctypes.BlockNumberOrHas
 	lane := r.serial
 	r.serial = replayLane{}
 	r.serialMu.Unlock()
+	if lane.mode != mode {
+		lane = replayLane{mode: mode}
+	}
 	out, err = r.replay(ctx, id, &lane, false)
 	if err == nil {
 		r.serialMu.Lock()
@@ -174,17 +199,26 @@ func (r *ReplayArchive) execute(ctx context.Context, lane *replayLane, block *tm
 	}
 
 	consecutive := lane.parent == common.BytesToHash(parent.Hash())
-	archived := backfill && h != ReplayFirstHeight && r.archiveOnlyBlock(block)
+	diffOnly := lane.mode == OnlyStateDiff
+	archived := diffOnly || backfill && h != ReplayFirstHeight && r.archiveOnlyBlock(block)
 	loadHeight := h - 1
 	if archived {
 		loadHeight = h
 	}
+	if diffOnly && lane.end >= h {
+		loadHeight = lane.end
+	}
 	a, messages := lane.app, lane.messages
-	if archived || !consecutive || a == nil || lane.count >= 16 {
+	// A diff lane reads immutable versions from one App anchored at the segment end.
+	reload := archived || !consecutive || lane.count >= 16
+	if diffOnly {
+		reload = a == nil || a.LastCommitID().Version != loadHeight
+	}
+	if a == nil || reload {
 		lane.count = 0
 		opts := DefaultOptions
 		opts.SkipLoadLatest = true
-		opts.replayUpgrade = h == ReplayFirstHeight
+		opts.replayUpgrade = loadHeight == ReplayFirstHeight-1
 		messages = new(replayMsgServer)
 		opts.replayMessages = messages
 		a = NewApp(log.NewNopLogger(), newOverlayDB(r.db), r.scratch, nil, r.encoding, opts,
@@ -206,64 +240,93 @@ func (r *ReplayArchive) execute(ctx context.Context, lane *replayLane, block *tm
 	if archived {
 		expected = next.AppHash
 	}
+	if diffOnly && loadHeight != h {
+		meta := r.blocks.LoadBlockMeta(loadHeight + 1)
+		if meta == nil {
+			return nil, fmt.Errorf("missing header after %d", loadHeight)
+		}
+		expected = meta.Header.AppHash
+	}
 	if id := a.LastCommitID(); id.Version != loadHeight || !bytes.Equal(id.Hash, expected) {
 		return nil, fmt.Errorf("replay state AppHash mismatch at %d", loadHeight)
 	}
-	beforeStore, err := a.CommitMultiStore().CacheMultiStoreWithVersion(h - 1)
-	if err != nil {
-		return nil, err
-	}
-	before := sdk.NewContext(beforeStore, *parent.ToProto(), false, a.Logger())
+	var before sdk.Context
 	schedule := lane.schedule
-	if schedule == nil || !consecutive {
-		id := replayStoreID(old, authtypes.StoreKey)
-		schedule, err = r.vestingAt(ctx, a, id, parent.Time.Unix())
-		if err != nil {
-			return nil, fmt.Errorf("seed vesting at %d: %w", h-1, err)
-		}
-	}
-
-	observed := make([][]*signedCall, len(block.Txs))
-	var results *tmstate.ABCIResponses
-	if archived {
-		results, err = r.state.LoadABCIResponses(h)
+	if lane.mode != OnlyBlockFile {
+		beforeStore, err := a.CommitMultiStore().CacheMultiStoreWithVersion(h - 1)
 		if err != nil {
 			return nil, err
 		}
-		if results.BeginBlock == nil || results.EndBlock == nil || len(results.DeliverTxs) != len(block.Txs) || !bytes.Equal(state.ABCIResponsesResultsHash(results), next.LastResultsHash) {
-			return nil, fmt.Errorf("invalid archived ABCI results at %d", h)
+		before = sdk.NewContext(beforeStore, *parent.ToProto(), false, a.Logger())
+		if schedule == nil || !consecutive {
+			id := replayStoreID(old, authtypes.StoreKey)
+			schedule, err = r.vestingAt(ctx, a, id, parent.Time.Unix())
+			if err != nil {
+				return nil, fmt.Errorf("seed vesting at %d: %w", h-1, err)
+			}
+		}
+	}
+	var file *dtypes.BlockFile
+	var header *dtypes.Header
+	var after sdk.Context
+	if diffOnly {
+		store, err := a.CommitMultiStore().CacheMultiStoreWithVersion(h)
+		if err != nil {
+			return nil, err
+		}
+		after = sdk.NewContext(store, *block.Header.ToProto(), false, a.Logger())
+		a.evmKeeper.WithChainID(after)
+		file = &dtypes.BlockFile{}
+		header = &dtypes.Header{
+			Number: (*hexutil.Big)(big.NewInt(h)), Hash: common.BytesToHash(block.Hash()),
+			ParentHash: common.BytesToHash(parent.Hash()), StateRoot: common.BytesToHash(block.AppHash),
 		}
 	} else {
-		results, err = r.executeBlock(ctx, a, messages, block, next, votes, observed)
+		observed := make([][]*signedCall, len(block.Txs))
+		var results *tmstate.ABCIResponses
+		if archived {
+			results, err = r.state.LoadABCIResponses(h)
+			if err != nil {
+				return nil, err
+			}
+			if results.BeginBlock == nil || results.EndBlock == nil || len(results.DeliverTxs) != len(block.Txs) || !bytes.Equal(state.ABCIResponsesResultsHash(results), next.LastResultsHash) {
+				return nil, fmt.Errorf("invalid archived ABCI results at %d", h)
+			}
+		} else {
+			results, err = r.executeBlock(ctx, a, messages, block, next, votes, observed)
+			if err != nil {
+				return nil, err
+			}
+		}
+		after = a.NewUncachedContext(false, *block.Header.ToProto())
+		if archived {
+			a.evmKeeper.WithChainID(after)
+		}
+		file, header, err = a.replayBlockFile(block, results, observed, r.encoding.TxConfig.TxDecoder(), gasLimit, after)
+		if err != nil {
+			return nil, fmt.Errorf("blockfile %d: %w", h, err)
+		}
+	}
+	// Only publish the updated schedule after the complete output is ready.
+	out := &rpctypes.DebankOutPutJs{BlockFile: file, Header: header}
+	if !diffOnly {
+		out.ValidationHash = file.Validation().ValidationHash
+	}
+	if lane.mode == OnlyBlockFile {
+		sort.Strings(file.StorageContracts)
+	} else {
+		diff, err := a.replayStateDiff(ctx, r.db, before, after, old, next.AppHash, schedule, file)
+		if err != nil {
+			return nil, fmt.Errorf("state diff %d: %w", h, err)
+		}
+		wire, err := rlp.EncodeToBytes(diff)
 		if err != nil {
 			return nil, err
 		}
-	}
-	after := a.NewUncachedContext(false, *block.Header.ToProto())
-	if archived {
-		a.evmKeeper.WithChainID(after)
-	}
-	file, header, err := a.replayBlockFile(block, results, observed, r.encoding.TxConfig.TxDecoder(), gasLimit, after)
-	if err != nil {
-		return nil, fmt.Errorf("blockfile %d: %w", h, err)
-	}
-	// Only publish the updated schedule after the complete output is ready.
-	diff, err := a.replayStateDiff(ctx, r.db, before, after, old, next.AppHash, schedule, file)
-	if err != nil {
-		return nil, fmt.Errorf("state diff %d: %w", h, err)
-	}
-	wire, err := rlp.EncodeToBytes(diff)
-	if err != nil {
-		return nil, err
-	}
-	out := &rpctypes.DebankOutPutJs{
-		BlockFile:      file,
-		Header:         header,
-		StateDiff:      wire,
-		ValidationHash: file.Validation().ValidationHash,
+		out.StateDiff = wire
 	}
 	*lane = replayLane{
-		header: &block.Header, validators: vals, app: a, messages: messages,
+		mode: lane.mode, end: lane.end, header: &block.Header, validators: vals, app: a, messages: messages,
 		schedule: schedule, parent: common.BytesToHash(block.Hash()), count: lane.count + 1,
 	}
 	return out, nil
