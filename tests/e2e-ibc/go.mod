@@ -6,7 +6,7 @@ toolchain go1.22.8
 
 require (
 	cosmossdk.io/math v1.4.0
-	github.com/cosmos/ibc-go/v7 v7.7.0
+	github.com/cosmos/ibc-go/v7 v7.10.0
 	github.com/ethereum/go-ethereum v1.10.26
 	github.com/stretchr/testify v1.10.0
 	go.uber.org/zap v1.26.0
