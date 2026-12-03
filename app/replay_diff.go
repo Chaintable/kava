@@ -204,9 +204,10 @@ func archiveCommitInfo(db dbm.DB, height int64, appHash []byte) (*storetypes.Com
 	return info, nil
 }
 
-// SDK v0.46 committed mem_capability with a zero CommitID. Rebuilt SDK
-// v0.47 archives can omit it. Authenticate the unchanged persistent roots
-// against the header using the original store set at this one boundary.
+// SDK v0.46 committed mem_capability with a zero CommitID. The archive
+// omits it at some v0.25 heights, including H9,561,865, which the v0.26
+// node rewrote. Authenticate the persistent roots against the header using
+// the original store set.
 func matchesReplayCommit(info *storetypes.CommitInfo, want []byte) bool {
 	const legacyCapabilityStore = "mem_capability"
 	// CommitInfo.Hash reduces entries to a map. Ambiguous entries cannot
@@ -222,7 +223,7 @@ func matchesReplayCommit(info *storetypes.CommitInfo, want []byte) bool {
 		return true
 	}
 	_, hasMemory := names[legacyCapabilityStore]
-	if info.Version != ReplayFirstHeight-1 || hasMemory {
+	if info.Version < ReplayFirstHeight-1 || info.Version > replayLastHeight || hasMemory {
 		return false
 	}
 	original := *info

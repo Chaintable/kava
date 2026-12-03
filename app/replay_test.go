@@ -598,13 +598,14 @@ func TestReplayUpgradeStores(t *testing.T) {
 	require.Equal(t, want, cms.Commit())
 }
 
-// Frozen from rpc.data.kava.io store proofs for H9561865 and the H9561866 header.
-func TestReplayMainnetUpgradeParentHash(t *testing.T) {
-	bz, err := os.ReadFile("testdata/replay_v25_parent.json")
+// Frozen from rpc.data.kava.io store proofs for H9561865 and the H9561866
+// header. The archive CommitInfo at this last v0.25 height omits mem_capability.
+func TestReplayMainnetSegmentEndHash(t *testing.T) {
+	bz, err := os.ReadFile("testdata/replay_v25_end.json")
 	require.NoError(t, err)
 	var roots map[string]string
 	require.NoError(t, json.Unmarshal(bz, &roots))
-	ci := storetypes.CommitInfo{Version: ReplayFirstHeight - 1}
+	ci := storetypes.CommitInfo{Version: replayLastHeight}
 	for name, root := range roots {
 		ci.StoreInfos = append(ci.StoreInfos, storetypes.StoreInfo{
 			Name: name, CommitId: storetypes.CommitID{Version: ci.Version, Hash: common.FromHex(root)},
