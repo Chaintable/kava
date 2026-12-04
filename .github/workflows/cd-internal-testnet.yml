@@ -16,12 +16,12 @@ jobs:
     outputs:
       changedInternalTestnetConfig: ${{ steps.changed-internal-testnet-config.outputs.any_changed }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0 # OR "2" -> To retrieve the preceding commit.
       - name: Get all changed internal testnet files
         id: changed-internal-testnet-config
-        uses: tj-actions/changed-files@v42
+        uses: tj-actions/changed-files@ac21d93904fb48e7f76ce4bd2a4d197f67e34abe # v42.0.1
         with:
           # Avoid using single or double quotes for multiline patterns
           files: |

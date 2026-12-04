@@ -17,7 +17,7 @@ jobs:
     outputs:
       git-tag: ${{ steps.git-tag.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - id: git-tag
         run: echo "tag=$(git describe --always --tags --match='v*')" >> $GITHUB_OUTPUT
 
@@ -46,10 +46,10 @@ jobs:
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-22.04-arm' || matrix.arch == 'amd64' && 'ubuntu-22.04' }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
 
@@ -63,7 +63,7 @@ jobs:
         run: make build COSMOS_BUILD_OPTIONS="${{ matrix.db }}"
 
       - name: Upload binary to artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: kava-${{ needs.get-version-tag.outputs.git-tag }}-linux-${{ matrix.arch }}-${{ matrix.db }}
           path: ./out/linux/kava

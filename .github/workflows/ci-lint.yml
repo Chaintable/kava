@@ -11,10 +11,10 @@ jobs:
       checks: write # allow write access to checks to allow the action to annotate code in the PR.
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { fetch-depth: 0 }
       - name: Set up Go
-        uses: actions/setup-go@v4
+        uses: actions/setup-go@7b8cf10d4e4a01d4992d18a89f4d7dc5a3e6d6f4 # v4.3.0
         with:
           go-version-file: go.mod
       - name: Load Version
@@ -25,7 +25,7 @@ jobs:
           echo "GOLANGCI_VERSION=$GOLANGCI_VERSION" >> $GITHUB_ENV
           echo "REV=$REV" >> $GITHUB_ENV
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v6
+        uses: golangci/golangci-lint-action@55c2c1448f86e01eaae002a5a3a9624417608d84 # v6.5.2
         with:
           version: ${{ env.GOLANGCI_VERSION }}
           args: -v -c .golangci.yml --new-from-rev ${{ env.REV }}
