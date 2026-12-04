@@ -378,7 +378,8 @@ func (r *ReplayArchive) executeBlock(ctx context.Context, a *App, messages *repl
 }
 
 // Only message types with known native dispatch qualify. Unknown messages,
-// wrappers and undecodable transactions retain full execution.
+// wrappers, undecodable transactions and archived responses that lost their
+// BeginBlock events retain full execution.
 func (r *ReplayArchive) archiveOnlyBlock(block *tmtypes.Block) bool {
 	for _, raw := range block.Txs {
 		tx, err := r.encoding.TxConfig.TxDecoder()(raw)
@@ -397,7 +398,8 @@ func (r *ReplayArchive) archiveOnlyBlock(block *tmtypes.Block) bool {
 			}
 		}
 	}
-	return true
+	results, err := r.state.LoadABCIResponses(block.Height)
+	return err != nil || results.BeginBlock == nil || len(results.BeginBlock.Events) > 0
 }
 
 func (a *App) loadReplayParent(height int64) error {

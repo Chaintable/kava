@@ -103,7 +103,12 @@ func checkReplayArchiveFaults(t *testing.T, replay *ReplayArchive, blocks, state
 	resultKey := atKey("abciResponsesKey", height)
 	results, err := replay.state.LoadABCIResponses(height)
 	require.NoError(t, err)
-	results.BeginBlock.Events = append(results.BeginBlock.Events, abci.Event{Type: "unexpected"})
+	begin := results.BeginBlock.Events
+	require.NotEmpty(t, begin)
+	results.BeginBlock.Events = nil
+	lost, err := results.Marshal()
+	require.NoError(t, err)
+	results.BeginBlock.Events = append(begin, abci.Event{Type: "unexpected"})
 	different, err := results.Marshal()
 	require.NoError(t, err)
 	for _, tc := range []struct {
@@ -142,6 +147,16 @@ func checkReplayArchiveFaults(t *testing.T, replay *ReplayArchive, blocks, state
 			require.Equal(t, good.ValidationHash, out.ValidationHash)
 		})
 	}
+	t.Run("lost BeginBlock events", func(t *testing.T) {
+		fault := &replayFaultDB{match: resultKey, value: lost}
+		reader := NewReplayArchive(blocks, cometFaultDB{state, fault}, replay.db, t.TempDir(), replay.encoding)
+		out, err := reader.Replay(context.Background(), id)
+		require.NoError(t, err)
+		require.Positive(t, fault.hits)
+		require.Equal(t, good.StateDiff, out.StateDiff)
+		require.Equal(t, good.ValidationHash, out.ValidationHash)
+		require.Equal(t, good.BlockFile.Txs, out.BlockFile.Txs)
+	})
 }
 
 // Execute a real block without attaching a tracer. The message server still
