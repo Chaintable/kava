@@ -62,6 +62,15 @@ var (
 	ValidatorMinimumCommission = sdk.NewDecWithPrec(5, 2)
 )
 
+func v25StoreUpgrades() storetypes.StoreUpgrades {
+	return storetypes.StoreUpgrades{
+		Added: []string{
+			// x/community added store
+			communitytypes.ModuleName,
+		},
+	}
+}
+
 // RegisterUpgradeHandlers registers the upgrade handlers for the app.
 func (app App) RegisterUpgradeHandlers() {
 	app.upgradeKeeper.SetUpgradeHandler(
@@ -87,12 +96,7 @@ func (app App) RegisterUpgradeHandlers() {
 		upgradeInfo.Name == UpgradeName_E2ETest
 
 	if doUpgrade && !app.upgradeKeeper.IsSkipHeight(upgradeInfo.Height) {
-		storeUpgrades := storetypes.StoreUpgrades{
-			Added: []string{
-				// x/community added store
-				communitytypes.ModuleName,
-			},
-		}
+		storeUpgrades := v25StoreUpgrades()
 
 		// configure store loader that checks if version == upgradeHeight and applies store upgrades
 		app.SetStoreLoader(upgradetypes.UpgradeStoreLoader(upgradeInfo.Height, &storeUpgrades))

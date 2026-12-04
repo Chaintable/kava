@@ -127,5 +127,7 @@ func addSubCmds(rootCmd *cobra.Command, encodingConfig params.EncodingConfig, de
 		kavaclient.KeyCommands(app.DefaultNodeHome),
 		newShardCmd(opts),
 		rocksdb.RocksDBCmd,
+		newReplayCmd(encodingConfig),
+		newReplayServeCmd(encodingConfig),
 	)
 }
