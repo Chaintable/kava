@@ -402,6 +402,39 @@ func TestReplayArchive(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, replay.sessions)
 	})
+	t.Run("hot App after a CommitInfo without mem_capability", func(t *testing.T) {
+		ctx := context.Background()
+		n := rpctypes.BlockNumber(clear.Height)
+		want, err := replay.Replay(ctx, rpctypes.BlockNumberOrHash{BlockNumber: &n})
+		require.NoError(t, err)
+		key := []byte(fmt.Sprintf("s/%d", deploy.Height))
+		raw, err := appDB.Get(key)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, appDB.Set(key, raw)) })
+		var info storetypes.CommitInfo
+		require.NoError(t, info.Unmarshal(raw))
+		stores := len(info.StoreInfos)
+		info.StoreInfos = slices.DeleteFunc(info.StoreInfos, func(s storetypes.StoreInfo) bool { return s.Name == "mem_capability" })
+		require.Len(t, info.StoreInfos, stores-1)
+		stripped, err := info.Marshal()
+		require.NoError(t, err)
+		require.NoError(t, appDB.Set(key, stripped))
+		// deploy commits in process, so clear continues on a hot App.
+		for _, mode := range []ReplayMode{"", OnlyBlockFile} {
+			segment := ReplaySegment{ID: "hot-" + string(mode), Mode: mode, Start: deploy.Height, End: clear.Height}
+			var got *rpctypes.DebankOutPutJs
+			for h := segment.Start; h <= segment.End; h++ {
+				n := rpctypes.BlockNumber(h)
+				got, err = replay.ReplaySegment(ctx, rpctypes.BlockNumberOrHash{BlockNumber: &n}, segment)
+				require.NoError(t, err, "mode %q height %d", mode, h)
+			}
+			require.Equal(t, want.Header, got.Header)
+			require.Equal(t, want.ValidationHash, got.ValidationHash)
+			if mode == "" {
+				require.Equal(t, want.StateDiff, got.StateDiff)
+			}
+		}
+	})
 	checkReplayArchiveFaults(t, replay, blockDB, stateDB, empty.Height, f.Address)
 	file, diff := at(empty)
 	require.Empty(t, file.Txs)
