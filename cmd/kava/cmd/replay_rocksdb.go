@@ -23,7 +23,11 @@ func openReplayRocksDB(path string, cacheBytes uint64, tunePointReads bool) (dbm
 			table.SetBlockCache(cache)
 		}
 		table.SetFilterPolicy(grocksdb.NewRibbonFilterPolicy(10))
+		// The archive has far more tables than 256. Keep index and filter
+		// blocks in the bounded cache so opened tables can stay open.
+		table.SetCacheIndexAndFilterBlocks(true)
 		options.SetBlockBasedTableFactory(table)
+		options.SetMaxOpenFiles(1 << 18)
 	}
 	raw, err := grocksdb.OpenDbForReadOnly(options, path, false)
 	if err != nil {
