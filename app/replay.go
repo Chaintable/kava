@@ -236,11 +236,12 @@ func (r *ReplayArchive) execute(ctx context.Context, lane *replayLane, block *tm
 	if err != nil {
 		return nil, err
 	}
-	// The loaded CommitID hashes the archive CommitInfo, which may omit the
-	// zero mem_capability entry; compare it with the authenticated record.
-	loaded := old
+	// An App loaded from the archive hashes the stored CommitInfo, which may
+	// omit the zero mem_capability entry; one that committed the previous block
+	// in process includes it and matches the header.
+	loaded, appHash := old, block.AppHash
 	if loadHeight != h-1 {
-		appHash := next.AppHash
+		appHash = next.AppHash
 		if loadHeight != h {
 			meta := r.blocks.LoadBlockMeta(loadHeight + 1)
 			if meta == nil {
@@ -252,7 +253,7 @@ func (r *ReplayArchive) execute(ctx context.Context, lane *replayLane, block *tm
 			return nil, err
 		}
 	}
-	if id := a.LastCommitID(); id.Version != loadHeight || !bytes.Equal(id.Hash, loaded.Hash()) {
+	if id := a.LastCommitID(); id.Version != loadHeight || (!bytes.Equal(id.Hash, loaded.Hash()) && !bytes.Equal(id.Hash, appHash)) {
 		return nil, fmt.Errorf("replay state AppHash mismatch at %d", loadHeight)
 	}
 	var before sdk.Context
