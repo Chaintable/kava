@@ -25,7 +25,7 @@ jobs:
     steps:
       # Make sure the secrets are stored in you repo settings
       - name: Configure AWS Credentials
-        uses: aws-actions/configure-aws-credentials@v1
+        uses: aws-actions/configure-aws-credentials@67fbcbb121271f7775d2e7715933280b06314838 # v1.7.0
         with:
           aws-access-key-id: ${{ secrets.CI_AWS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.CI_AWS_KEY_SECRET }}
@@ -35,10 +35,10 @@ jobs:
         # You can get the conclusion via env (env.WORKFLOW_CONCLUSION)
         # values: neutral, success, skipped, cancelled, timed_out,
         # action_required, failure
-        uses: technote-space/workflow-conclusion-action@v3
+        uses: technote-space/workflow-conclusion-action@45ce8e0eb155657ab8ccf346ade734257fd196a5 # v3.0.3
       - name: Metric Pipleline Success
         # replace TAG by the latest tag in the repository
-        uses: ros-tooling/action-cloudwatch-metrics@0.0.5
+        uses: ros-tooling/action-cloudwatch-metrics@a0c8a62b6089b105fed695935c9f6ac3cfbf3ff9 # 0.0.5
         with:
           metric-value: ${{ env.WORKFLOW_CONCLUSION == 'success' }}
           metric-name: ${{ inputs.metric-name }}
