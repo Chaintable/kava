@@ -33,6 +33,7 @@ const (
 	flagMempoolEnableAuth    = "mempool.enable-authentication"
 	flagMempoolAuthAddresses = "mempool.authorized-addresses"
 	flagSkipLoadLatest       = "skip-load-latest"
+	flagBlockReplay          = "debank.block-replay"
 )
 
 // appCreator holds functions used by the sdk server to control the kava app.
@@ -108,7 +109,7 @@ func (ac appCreator) newApp(
 		skipLoadLatest = cast.ToBool(appOpts.Get(flagSkipLoadLatest))
 	}
 
-	return app.NewApp(
+	a := app.NewApp(
 		logger, db, homeDir, traceStore, ac.encodingConfig,
 		app.Options{
 			SkipLoadLatest:        skipLoadLatest,
@@ -135,6 +136,10 @@ func (ac appCreator) newApp(
 		baseapp.SetIAVLLazyLoading(cast.ToBool(appOpts.Get(server.FlagIAVLLazyLoading))),
 		baseapp.SetChainID(chainID),
 	)
+	if cast.ToBool(appOpts.Get(flagBlockReplay)) {
+		a.EnableBlockReplay(db, ac.encodingConfig)
+	}
+	return a
 }
 
 // appExport writes out an app's state to json.
@@ -173,6 +178,7 @@ func (ac appCreator) appExport(
 // addStartCmdFlags adds flags to the server start command.
 func (ac appCreator) addStartCmdFlags(startCmd *cobra.Command) {
 	crisis.AddModuleInitFlags(startCmd)
+	startCmd.Flags().Bool(flagBlockReplay, false, "Serve trace_debankBlock by replaying whole blocks on the node's committed state")
 }
 
 // accAddressesFromBech32 converts a slice of bech32 encoded addresses into a slice of address types.

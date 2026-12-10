@@ -17,6 +17,28 @@ Chaintable write node (this repo · producer, embeds pipeline tracer)
         └─ block files (tx · trace · receipts · events) ──→ S3 ─→ Chaintable indexing pipeline (tx/trace data)
 ```
 
+## Replay a Kava v0.28 archive
+
+The replay commands open a stopped archive under `--home/data` containing `application.db`, `blockstore.db` and `state.db`. Build with `COSMOS_BUILD_OPTIONS=rocksdb make install` for RocksDB archives. The default build supports GoLevelDB.
+
+```sh
+kava replay-block 23294356 --home /path/to/kava
+kava replay-block 23294355 23294360 --home /path/to/kava > blocks.ndjson
+kava replay-serve --home /path/to/kava --listen 127.0.0.1:8545
+```
+
+The range is inclusive. The HTTP server exposes `trace_debankBlock` by height or hash, `eth_chainId`, and `eth_blockNumber`. Each result contains the header, blockfile, RLP state diff and validation hash. The v0.28 mainnet segment starts at 14,136,737. Replaying H requires its parent state, the committed IAVL trees at H, historical validators and consensus parameters, the original CometBFT ABCI responses at H (including events), and the H+1 header for verification. A missing or unreadable response fails that height.
+
+Each block executes in a private overlay. Sequential requests reuse the App and the vesting schedule. The first request scans the auth store; nearby heights advance from that snapshot.
+
+For parallel backfill, call `trace_debankBlockSegment` with a hex height and an object such as `{"id":"worker-1","start":14136737,"end":14136752}`. Use a distinct ID for each concurrent range and send heights in order within that range. Empty blocks and blocks containing only supported native messages can use authenticated archive state and recorded ABCI results. The upgrade block and blocks containing EVM or unknown messages use full execution. The regular RPC and CLI execute every block. [Split replay](./cmd/kava-replay-stage/README.md) describes the separate BlockFile and stateDiff modes.
+
+The shared IAVL node cache and the RocksDB application block cache default to 8192 and 12288 MiB. Set `--replay-node-cache-mib` and `--replay-block-cache-mib` to size them for the host.
+
+### Live node
+
+`kava start --debank.block-replay` serves `trace_debankBlock` on the running node with the same replay. Each request executes the block on a private App over the node's committed state and buffers every write in memory, so consensus state is untouched. It requires the `trace` JSON-RPC namespace and `discard_abci_responses = false`. Height H becomes available once the H+1 header is stored; ETL should trail the tip by one block. The first request after start scans vesting accounts and can exceed `json-rpc.http-timeout`; the replay still completes and later requests reuse it.
+
 ---
 
 <p align="center">
