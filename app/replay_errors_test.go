@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"math/big"
@@ -17,6 +18,7 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
+	"github.com/cosmos/iavl"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/evmos/ethermint/debank/tracer"
 	dtypes "github.com/evmos/ethermint/debank/types"
@@ -87,7 +89,12 @@ func checkReplayArchiveFaults(t *testing.T, replay *ReplayArchive, blocks, state
 	resultKey := atKey("abciResponsesKey", height)
 	results, err := replay.state.LoadABCIResponses(height)
 	require.NoError(t, err)
-	results.BeginBlock.Events = append(results.BeginBlock.Events, abci.Event{Type: "unexpected"})
+	begin := results.BeginBlock.Events
+	require.NotEmpty(t, begin)
+	results.BeginBlock.Events = nil
+	lost, err := results.Marshal()
+	require.NoError(t, err)
+	results.BeginBlock.Events = append(begin, abci.Event{Type: "unexpected"})
 	different, err := results.Marshal()
 	require.NoError(t, err)
 	for _, tc := range []struct {
@@ -126,6 +133,16 @@ func checkReplayArchiveFaults(t *testing.T, replay *ReplayArchive, blocks, state
 			require.Equal(t, good.ValidationHash, out.ValidationHash)
 		})
 	}
+	t.Run("lost BeginBlock events", func(t *testing.T) {
+		fault := &replayFaultDB{DB: state, match: resultKey, value: lost}
+		reader := NewReplayArchive(blocks, fault, replay.db, t.TempDir(), replay.encoding)
+		out, err := reader.Replay(context.Background(), id)
+		require.NoError(t, err)
+		require.Positive(t, fault.hits)
+		require.Equal(t, good.StateDiff, out.StateDiff)
+		require.Equal(t, good.ValidationHash, out.ValidationHash)
+		require.Equal(t, good.BlockFile.Txs, out.BlockFile.Txs)
+	})
 }
 
 // Execute a real block without attaching a tracer. The message server still
@@ -171,4 +188,68 @@ func checkReplayMissingOOGTrace(t *testing.T, replay *ReplayArchive, block *tmty
 		return
 	}
 	t.Fatal("expected an executed EVM transaction rolled back by the block gas meter")
+}
+
+func TestReplayRelocatedPacketLeaf(t *testing.T) {
+	const store = "packetfowardmiddleware"
+	db := dbm.NewMemDB()
+	original := []byte(packetRootPrefix + "\x01")
+	relocated := []byte(packetRootPrefix + "\x00")
+	reader := checkedReplayDB{db}
+	value, err := reader.Get(original)
+	require.NoError(t, err)
+	require.Nil(t, value)
+	require.NoError(t, db.Set(relocated, []byte(packetFirstLeaf)))
+
+	// Verify the frozen leaf using IAVL and the mainnet H9,561,866 store
+	// commitment proven against H9,561,867's AppHash. Use the raw archive
+	// reader here so this check is independent of the compatibility lookup.
+	rootKey := func(height int64) []byte {
+		return append([]byte("s/k:"+store+"/s"), iavl.GetRootKey(height)...)
+	}
+	const created = 9561866 // v0.26.0 mainnet upgrade
+	require.NoError(t, db.Set(rootKey(created), append([]byte{'s'}, iavl.GetRootKey(1)...)))
+	tree := openReplayTree(db, store)
+	defer tree.Close()
+	initial, err := tree.GetImmutable(created)
+	require.NoError(t, err)
+	require.Equal(t, "a4802765c29252d63291835953abd4cf8eb0ef060a08fe015fed79845d18d522", hex.EncodeToString(initial.Hash()))
+
+	value, err = reader.Get(original)
+	require.NoError(t, err)
+	require.Equal(t, []byte(packetFirstLeaf), value)
+	injected := io.ErrUnexpectedEOF
+	for _, faultKey := range [][]byte{original, relocated} {
+		fault := &replayFaultDB{DB: db, err: injected, match: func(k, _ []byte) bool { return bytes.Equal(k, faultKey) }}
+		_, err = (checkedReplayDB{fault}).Get(original)
+		require.ErrorIs(t, err, injected)
+	}
+	require.NoError(t, db.Set(relocated, []byte("corrupt")))
+	_, err = reader.Get(original)
+	require.ErrorContains(t, err, "invalid relocated")
+	require.NoError(t, db.Set(original, []byte("physical")))
+	value, err = reader.Get(original)
+	require.NoError(t, err)
+	require.Equal(t, []byte("physical"), value)
+}
+
+func TestReplayRejectsDuplicateStoreID(t *testing.T) {
+	db := dbm.NewMemDB()
+	info := storetypes.CommitInfo{Version: ReplayFirstHeight, StoreInfos: []storetypes.StoreInfo{
+		{Name: authtypes.StoreKey, CommitId: storetypes.CommitID{Version: ReplayFirstHeight, Hash: []byte("committed")}},
+	}}
+	want := info.Hash()
+	save := func() {
+		raw, err := info.Marshal()
+		require.NoError(t, err)
+		require.NoError(t, db.Set([]byte(fmt.Sprintf("s/%d", info.Version)), raw))
+	}
+	save()
+	_, err := archiveCommitInfo(db, info.Version, want)
+	require.NoError(t, err)
+	info.StoreInfos = append([]storetypes.StoreInfo{{Name: authtypes.StoreKey, CommitId: storetypes.CommitID{Hash: []byte("uncommitted")}}}, info.StoreInfos...)
+	require.Equal(t, want, info.Hash())
+	save()
+	_, err = archiveCommitInfo(db, info.Version, want)
+	require.ErrorContains(t, err, "duplicate")
 }

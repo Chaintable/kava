@@ -29,7 +29,11 @@ kava replay-serve --home /path/to/kava --listen 127.0.0.1:8545
 
 The range is inclusive. The HTTP server exposes `trace_debankBlock` by height or hash, `eth_chainId`, and `eth_blockNumber`. Each result contains the header, blockfile, RLP state diff and validation hash. The v0.28 mainnet segment starts at 14,136,737. Replaying H requires its parent state, the committed IAVL trees at H, historical validators and consensus parameters, the original CometBFT ABCI responses at H (including events), and the H+1 header for verification. A missing or unreadable response fails that height.
 
-Each block executes in a private overlay. Sequential requests reuse the vesting schedule. A new starting height requires one scan of the parent auth store.
+Each block executes in a private overlay. Sequential requests reuse the App and the vesting schedule. The first request scans the auth store; nearby heights advance from that snapshot.
+
+For parallel backfill, call `trace_debankBlockSegment` with a hex height and an object such as `{"id":"worker-1","start":14136737,"end":14136752}`. Use a distinct ID for each concurrent range and send heights in order within that range. Empty blocks and blocks containing only supported native messages can use authenticated archive state and recorded ABCI results. The upgrade block and blocks containing EVM or unknown messages use full execution. The regular RPC and CLI execute every block. [Split replay](./cmd/kava-replay-stage/README.md) describes the separate BlockFile and stateDiff modes.
+
+The shared IAVL node cache and the RocksDB application block cache default to 8192 and 12288 MiB. Set `--replay-node-cache-mib` and `--replay-block-cache-mib` to size them for the host.
 
 ---
 
