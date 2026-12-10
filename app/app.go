@@ -290,6 +290,9 @@ var DefaultOptions = Options{
 type App struct {
 	*baseapp.BaseApp
 
+	// blockReplay serves trace_debankBlock when enabled at start.
+	blockReplay *ReplayArchive
+
 	// codec
 	legacyAmino       *codec.LegacyAmino
 	appCodec          codec.Codec

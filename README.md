@@ -35,6 +35,10 @@ For parallel backfill, call `trace_debankBlockSegment` with a hex height and an 
 
 The shared IAVL node cache and the RocksDB application block cache default to 8192 and 12288 MiB. Set `--replay-node-cache-mib` and `--replay-block-cache-mib` to size them for the host.
 
+### Live node
+
+`kava start --debank.block-replay` serves `trace_debankBlock` on the running node with the same replay. Each request executes the block on a private App over the node's committed state and buffers every write in memory, so consensus state is untouched. It requires the `trace` JSON-RPC namespace and `discard_abci_responses = false`. Height H becomes available once the H+1 header is stored; ETL should trail the tip by one block. The first request after start scans vesting accounts and can exceed `json-rpc.http-timeout`; the replay still completes and later requests reuse it.
+
 ---
 
 <p align="center">
