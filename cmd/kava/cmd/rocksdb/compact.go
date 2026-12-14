@@ -16,8 +16,11 @@ import (
 
 	"github.com/cosmos/cosmos-sdk/client"
 	"github.com/cosmos/cosmos-sdk/server"
+	"github.com/cosmos/cosmos-sdk/server/types"
+	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/kava-labs/kava/cmd/kava/opendb"
 	"github.com/linxGnu/grocksdb"
+	"github.com/spf13/cast"
 	"github.com/spf13/cobra"
 	"golang.org/x/exp/slices"
 
@@ -56,7 +59,7 @@ func CompactRocksDBCmd() *cobra.Command {
 			clientCtx := client.GetClientContextFromCmd(cmd)
 			ctx := server.GetServerContextFromCmd(cmd)
 
-			if server.GetAppDBBackend(ctx.Viper) != "rocksdb" {
+			if appDBBackend(ctx.Viper) != "rocksdb" {
 				return errors.New("compaction is currently only supported with rocksdb")
 			}
 
@@ -74,6 +77,17 @@ func CompactRocksDBCmd() *cobra.Command {
 	cmd.Flags().String(flagPrintStatsInterval, "1m", "duration string for how often to print compaction stats")
 
 	return cmd
+}
+
+// appDBBackend mirrors server.GetAppDBBackend, which SDK v0.45 does not have.
+func appDBBackend(opts types.AppOptions) string {
+	if backend := cast.ToString(opts.Get("app-db-backend")); backend != "" {
+		return backend
+	}
+	if sdk.DBBackend != "" {
+		return sdk.DBBackend
+	}
+	return cast.ToString(opts.Get("db-backend"))
 }
 
 // compactRocksDBs performs a manual compaction on the given db.
