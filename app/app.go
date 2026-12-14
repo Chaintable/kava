@@ -239,6 +239,7 @@ type Options struct {
 	EVMTrace              string
 	EVMMaxGasWanted       uint64
 	TelemetryOptions      metricstypes.TelemetryOptions
+	replayMessages        *replayMsgServer
 }
 
 // DefaultOptions is a sensible default Options value.
@@ -836,7 +837,8 @@ func NewApp(
 	app.mm.RegisterInvariants(&app.crisisKeeper)
 	app.mm.RegisterRoutes(app.Router(), app.QueryRouter(), encodingConfig.Amino)
 
-	app.configurator = module.NewConfigurator(app.appCodec, app.MsgServiceRouter(), app.GRPCQueryRouter())
+	msgRouter := options.replayMessages.wrap(app.MsgServiceRouter())
+	app.configurator = module.NewConfigurator(app.appCodec, msgRouter, app.GRPCQueryRouter())
 	app.mm.RegisterServices(app.configurator)
 
 	// create the simulation manager and define the order of the modules for deterministic simulations
