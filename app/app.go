@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	stdlog "log"
+	"maps"
 	"os"
 	"path/filepath"
 
@@ -248,6 +249,8 @@ type Options struct {
 	EVMTrace              string
 	EVMMaxGasWanted       uint64
 	TelemetryOptions      metricstypes.TelemetryOptions
+	replayMessages        *replayMsgServer
+	replayUpgrade         bool
 }
 
 // DefaultOptions is a sensible default Options value.
@@ -884,7 +887,8 @@ func NewApp(
 	app.mm.RegisterInvariants(&app.crisisKeeper)
 	app.mm.RegisterRoutes(app.Router(), app.QueryRouter(), encodingConfig.Amino)
 
-	app.configurator = module.NewConfigurator(app.appCodec, app.MsgServiceRouter(), app.GRPCQueryRouter())
+	msgRouter := options.replayMessages.wrap(app.MsgServiceRouter())
+	app.configurator = module.NewConfigurator(app.appCodec, msgRouter, app.GRPCQueryRouter())
 	app.mm.RegisterServices(app.configurator)
 
 	// RegisterUpgradeHandlers is used for registering any on-chain upgrades.
@@ -909,7 +913,18 @@ func NewApp(
 	// app.sm.RegisterStoreDecoders()
 
 	// initialize stores
-	app.MountKVStores(keys)
+	if options.replayUpgrade {
+		// The archive contains the entire future of these stores. Start each
+		// on its own empty DB, as it was when v0.19 first mounted it.
+		parentKeys := maps.Clone(keys)
+		for _, name := range v19StoreUpgrades().Added {
+			app.CommitMultiStore().MountStoreWithDB(keys[name], sdk.StoreTypeIAVL, dbm.NewMemDB())
+			delete(parentKeys, name)
+		}
+		app.MountKVStores(parentKeys)
+	} else {
+		app.MountKVStores(keys)
+	}
 	app.MountTransientStores(tkeys)
 	app.MountMemoryStores(memKeys)
 
