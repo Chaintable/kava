@@ -143,8 +143,10 @@ func (k Keeper) GetTotalDerivativeValue(ctx sdk.Context) (sdk.Coin, error) {
 	bkavaCoins := sdk.NewCoins()
 
 	k.bankKeeper.IterateTotalSupply(ctx, func(c sdk.Coin) bool {
-		if k.IsDerivativeDenom(ctx, c.Denom) {
-			bkavaCoins = bkavaCoins.Add(c)
+		// Supply iteration visits one key per denom in ascending byte order.
+		// Rebuilding and sorting the accumulated Coins at each key is quadratic.
+		if k.IsDerivativeDenom(ctx, c.Denom) && !c.IsZero() {
+			bkavaCoins = append(bkavaCoins, c)
 		}
 
 		return false

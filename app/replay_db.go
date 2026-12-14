@@ -1,6 +1,8 @@
 package app
 
 import (
+	"fmt"
+
 	dbm "github.com/cometbft/cometbft-db"
 	"github.com/cosmos/cosmos-sdk/store/cachekv"
 	"github.com/cosmos/cosmos-sdk/store/dbadapter"
@@ -99,6 +101,30 @@ func (b *overlayBatch) Close() error     { return nil }
 // Check the physical iterator where the database still distinguishes the two.
 type checkedReplayDB struct{ dbm.DB }
 type checkedIterator struct{ dbm.Iterator }
+
+// The v0.26 upgrade created this IAVL tree with a non-genesis initial
+// version. Its first leaf was moved from (1,1) to (1,0), but historical
+// inner nodes still refer to (1,1). Resolve point reads beneath the App
+// overlay, leaving its own writes and deletions authoritative.
+const (
+	packetRootPrefix = "s/k:packetfowardmiddleware/s" + "\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00"
+	packetFirstLeaf  = "\x00\x02\x01\x00\x03\x0a\x01\x30" // exact IAVL encoding authenticated by the upgrade store root
+)
+
+func (d checkedReplayDB) Get(key []byte) ([]byte, error) {
+	value, err := d.DB.Get(key)
+	if err != nil || value != nil || string(key) != packetRootPrefix+"\x01" {
+		return value, err
+	}
+	value, err = d.DB.Get([]byte(packetRootPrefix + "\x00"))
+	if err != nil || value == nil {
+		return value, err
+	}
+	if string(value) != packetFirstLeaf {
+		return nil, fmt.Errorf("invalid relocated v0.26 packet-forward initial leaf")
+	}
+	return value, nil
+}
 
 func (d checkedReplayDB) Iterator(start, end []byte) (dbm.Iterator, error) {
 	it, err := d.DB.Iterator(start, end)

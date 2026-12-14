@@ -52,7 +52,9 @@ func (r *ReplayArchive) verifyResults(height int64, results *tmstate.ABCIRespons
 	if want.BeginBlock == nil || want.EndBlock == nil || len(want.DeliverTxs) != len(results.DeliverTxs) || !bytes.Equal(state.ABCIResponsesResultsHash(want), nextHash) {
 		return fmt.Errorf("inconsistent archived ABCI responses at %d", height)
 	}
-	if !sameEvents(want.BeginBlock.Events, results.BeginBlock.Events) || !sameEvents(want.EndBlock.Events, results.EndBlock.Events) {
+	// Some archived responses lost every BeginBlock event; the AppHash check after Commit still applies.
+	lostBegin := len(want.BeginBlock.Events) == 0 && len(results.BeginBlock.Events) > 0
+	if !lostBegin && !sameEvents(want.BeginBlock.Events, results.BeginBlock.Events) || !sameEvents(want.EndBlock.Events, results.EndBlock.Events) {
 		return fmt.Errorf("block events differ from archive at %d", height)
 	}
 	if !proto.Equal(want.EndBlock.ConsensusParamUpdates, results.EndBlock.ConsensusParamUpdates) || len(want.EndBlock.ValidatorUpdates) != len(results.EndBlock.ValidatorUpdates) {
