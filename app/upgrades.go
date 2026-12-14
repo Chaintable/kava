@@ -27,6 +27,17 @@ import (
 
 const UpgradeName = "v0.19.0"
 
+func v19StoreUpgrades() storetypes.StoreUpgrades {
+	return storetypes.StoreUpgrades{
+		Added: []string{
+			earntypes.StoreKey,
+		},
+		Deleted: []string{
+			"bridge",
+		},
+	}
+}
+
 func (app App) RegisterUpgradeHandlers() {
 	app.upgradeKeeper.SetUpgradeHandler(UpgradeName,
 		func(ctx sdk.Context, plan upgradetypes.Plan, fromVM module.VersionMap) (module.VersionMap, error) {
@@ -65,14 +76,7 @@ func (app App) RegisterUpgradeHandlers() {
 	}
 
 	if upgradeInfo.Name == UpgradeName && !app.upgradeKeeper.IsSkipHeight(upgradeInfo.Height) {
-		storeUpgrades := storetypes.StoreUpgrades{
-			Added: []string{
-				earntypes.StoreKey,
-			},
-			Deleted: []string{
-				"bridge",
-			},
-		}
+		storeUpgrades := v19StoreUpgrades()
 
 		// configure store loader that checks if version == upgradeHeight and applies store upgrades
 		app.SetStoreLoader(upgradetypes.UpgradeStoreLoader(upgradeInfo.Height, &storeUpgrades))
