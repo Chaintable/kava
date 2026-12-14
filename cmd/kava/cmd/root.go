@@ -122,5 +122,7 @@ func addSubCmds(rootCmd *cobra.Command, encodingConfig params.EncodingConfig, de
 		newIavlViewerCmd(opts),
 		newShardCmd(opts),
 		rocksdb.RocksDBCmd,
+		newReplayCmd(encodingConfig),
+		newReplayServeCmd(encodingConfig),
 	)
 }
