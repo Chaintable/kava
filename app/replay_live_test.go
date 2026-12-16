@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"encoding/json"
-	"sync"
 	"testing"
 	"time"
 
@@ -30,6 +29,9 @@ import (
 // replays earlier heights through the node's own block store.
 func TestBlockReplayWhileCommitting(t *testing.T) {
 	SetSDKConfig()
+	interval := vestingSeedInterval
+	vestingSeedInterval = 4
+	t.Cleanup(func() { vestingSeedInterval = interval })
 	dir := t.TempDir()
 	open := func(name string) dbm.DB {
 		db, err := dbm.NewGoLevelDB(name, dir)
@@ -76,7 +78,7 @@ func TestBlockReplayWhileCommitting(t *testing.T) {
 	var prev tmtypes.BlockID
 	var appHash, resultsHash []byte
 	height := first
-	commitBlock := func() {
+	commitBlock := func() error {
 		commit := &tmtypes.Commit{Height: height - 1, BlockID: prev, Signatures: []tmtypes.CommitSig{tmtypes.NewCommitSigAbsent()}}
 		block := tmtypes.MakeBlock(height, nil, commit, nil)
 		at := start.Add(time.Duration(height-first) * 6 * time.Second)
@@ -92,13 +94,20 @@ func TestBlockReplayWhileCommitting(t *testing.T) {
 		res.EndBlock = &end
 		appHash = node.Commit().Data
 		resultsHash = state.ABCIResponsesResultsHash(res)
-		require.NoError(t, sm.SaveABCIResponses(height, res))
+		if err := sm.SaveABCIResponses(height, res); err != nil {
+			return err
+		}
 		parts, err := block.MakePartSet(tmtypes.BlockPartSizeBytes)
-		require.NoError(t, err)
+		if err != nil {
+			return err
+		}
 		bs.SaveBlock(block, parts, commit)
-		require.NoError(t, sm.Bootstrap(state.State{ChainID: ReplayChainID, InitialHeight: first, LastBlockHeight: height - 1, Validators: vals, NextValidators: vals, LastValidators: vals, LastHeightValidatorsChanged: first, LastHeightConsensusParamsChanged: first, ConsensusParams: *cons}))
+		if err := sm.Bootstrap(state.State{ChainID: ReplayChainID, InitialHeight: first, LastBlockHeight: height - 1, Validators: vals, NextValidators: vals, LastValidators: vals, LastHeightValidatorsChanged: first, LastHeightConsensusParamsChanged: first, ConsensusParams: *cons}); err != nil {
+			return err
+		}
 		prev = tmtypes.BlockID{Hash: block.Hash(), PartSetHeader: parts.Header()}
 		height++
+		return nil
 	}
 	replayAt := func(e interface {
 		DebankBlock(context.Context, rpctypes.BlockNumberOrHash) (*rpctypes.DebankOutPutJs, error)
@@ -114,7 +123,7 @@ func TestBlockReplayWhileCommitting(t *testing.T) {
 	}
 
 	for range 3 {
-		commitBlock()
+		require.NoError(t, commitBlock())
 	}
 	// The last committed block has no successor header yet.
 	n := rpctypes.BlockNumber(height - 1)
@@ -123,21 +132,54 @@ func TestBlockReplayWhileCommitting(t *testing.T) {
 
 	const more = 20
 	live := make(map[int64]string)
-	var wg sync.WaitGroup
-	wg.Add(1)
+	committed := make(chan error, 1)
 	go func() {
-		defer wg.Done()
 		for range more {
-			commitBlock()
+			if err := commitBlock(); err != nil {
+				committed <- err
+				return
+			}
 		}
+		committed <- nil
 	}()
+	var commitErr error
+	done := false
+	deadline := time.After(2 * time.Minute)
 	for h := first + 1; h < first+3+more-1; h++ {
 		for bs.Height() < h+1 {
-			time.Sleep(time.Millisecond)
+			select {
+			case commitErr = <-committed:
+				done = true
+				require.NoError(t, commitErr)
+			case <-deadline:
+				t.Fatalf("timed out waiting for block %d", h+1)
+			case <-time.After(time.Millisecond):
+			}
 		}
 		live[h] = replayAt(executor, h)
 	}
-	wg.Wait()
+	if !done {
+		require.NoError(t, <-committed)
+	}
+
+	// The sequential caller left vesting snapshots behind, and an older or
+	// repeated request does not take its hot App.
+	r := executor.(*ReplayArchive)
+	tip := first + 3 + more - 2
+	r.seeds.Lock()
+	for v := first + 1; v <= tip; v++ {
+		_, ok := r.seeds.byHeight[v]
+		if v%vestingSeedInterval == 0 {
+			require.True(t, ok, "vesting snapshot at %d", v)
+		}
+	}
+	r.seeds.Unlock()
+	hot := r.serial.app
+	require.Equal(t, tip, r.serial.header.Height)
+	require.Equal(t, live[first+2], replayAt(executor, first+2))
+	require.Same(t, hot, r.serial.app)
+	require.Equal(t, live[tip], replayAt(executor, tip))
+	require.Equal(t, tip, r.serial.header.Height)
 
 	// A fresh executor on the finished chain must give the same bytes.
 	fresh := new(App)

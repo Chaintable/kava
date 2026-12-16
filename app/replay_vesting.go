@@ -156,7 +156,27 @@ func (r *ReplayArchive) advanceVesting(ctx context.Context, a *App, base int64, 
 	return schedule, nil
 }
 
+// vestingSeedInterval is how often a lane that advances block by block leaves
+// a copy of its schedule, so a later rebuild walks at most this many blocks
+// instead of rescanning x/auth.
+var vestingSeedInterval int64 = 128
+
+// offer records the schedule a completed replay holds after block h. It skips
+// the copy while another request is building a snapshot.
+func (s *vestingSnapshots) offer(h int64, v vestingSchedule) {
+	if v == nil || h%vestingSeedInterval != 0 || !s.TryLock() {
+		return
+	}
+	defer s.Unlock()
+	if _, ok := s.byHeight[h]; !ok {
+		s.remember(h, maps.Clone(v))
+	}
+}
+
 func (s *vestingSnapshots) remember(h int64, v vestingSchedule) {
+	if s.byHeight == nil {
+		s.byHeight = make(map[int64]vestingSchedule)
+	}
 	if len(s.byHeight) >= 128 {
 		var oldest int64 = 1<<63 - 1
 		for k := range s.byHeight {

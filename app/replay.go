@@ -95,16 +95,30 @@ func (r *ReplayArchive) ReplayMode(ctx context.Context, id rpctypes.BlockNumberO
 	// A sequential caller keeps a hot App; simultaneous single-height RPCs
 	// may proceed independently against authenticated archive parents.
 	r.serialMu.Lock()
-	lane := r.serial
+	held := r.serial
 	r.serial = replayLane{}
 	r.serialMu.Unlock()
+	lane := held
+	lane.reused = false
 	if lane.mode != mode {
 		lane = replayLane{mode: mode}
 	}
 	out, err = r.replay(ctx, id, &lane, false)
+	// Keep the lane that is furthest ahead, so an out-of-order or repeated
+	// request does not take the hot App away from a sequential caller. A held
+	// lane whose App this request did not reuse is still intact.
+	keep := replayLane{}
 	if err == nil {
+		keep = lane
+	}
+	if !lane.reused && held.header != nil && (keep.header == nil || held.header.Height > keep.header.Height) {
+		keep = held
+	}
+	if keep.header != nil {
 		r.serialMu.Lock()
-		r.serial = lane
+		if r.serial.header == nil || keep.header.Height > r.serial.header.Height {
+			r.serial = keep
+		}
 		r.serialMu.Unlock()
 	}
 	return out, err
@@ -117,7 +131,7 @@ func (r *ReplayArchive) replay(ctx context.Context, id rpctypes.BlockNumberOrHas
 			out, err = nil, fmt.Errorf("Kava replay: %v", p)
 		}
 		if err != nil {
-			*lane = replayLane{}
+			*lane = replayLane{reused: lane.reused}
 		}
 	}()
 	var height int64
@@ -213,6 +227,7 @@ func (r *ReplayArchive) execute(ctx context.Context, lane *replayLane, block *tm
 	if diffOnly {
 		reload = a == nil || a.LastCommitID().Version != loadHeight
 	}
+	lane.reused = a != nil && !reload
 	if a == nil || reload {
 		lane.count = 0
 		opts := DefaultOptions
@@ -325,7 +340,10 @@ func (r *ReplayArchive) execute(ctx context.Context, lane *replayLane, block *tm
 	}
 	*lane = replayLane{
 		mode: lane.mode, end: lane.end, header: &block.Header, validators: vals, app: a, messages: messages,
-		schedule: schedule, parent: common.BytesToHash(block.Hash()), count: lane.count + 1,
+		schedule: schedule, parent: common.BytesToHash(block.Hash()), count: lane.count + 1, reused: lane.reused,
+	}
+	if lane.mode != OnlyBlockFile {
+		r.seeds.offer(h, schedule)
 	}
 	return out, nil
 }

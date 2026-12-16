@@ -28,6 +28,9 @@ type replayLane struct {
 	count      int
 	header     *tmtypes.Header
 	validators *tmtypes.ValidatorSet
+	// reused reports that the last request ran on this lane's existing App,
+	// which therefore no longer holds the state recorded in the lane.
+	reused bool
 }
 
 type replaySession struct {
